@@ -134,12 +134,18 @@ final class PaneView: NSView, ShellSessionDelegate {
     private let hintLabel = NSTextField(labelWithString: "")
     /// The whole hint; the label shows as much of it as fits.
     private var hintFull = NSAttributedString()
-    /// The hint row shows only the standing key tips (nothing to act on).
+    /// The hint is the standing key tips ("⇥ complete ↑ history …"), which stay in the status row.
     private var hintIsKeyTips = false
-    /// The mouse is over the status row: show all of it.
-    private var footerHovered = false
-    /// The status row has nothing to act on, so it draws (almost) nothing.
-    private(set) var footerQuiet = false
+    /// Between the input line and the status row: messages and actions for right now
+    /// (a mistake, "did you mean", the argument hint, Edit & retry, waiting for an answer…).
+    /// It's only there when it has something; the input line moves up to make room.
+    let strip = BarView()
+    private let stripLabel = NSTextField(labelWithString: "")
+    private(set) var stripVisible = false
+    /// Once shown while typing, the strip stays until the input is empty again, so the
+    /// output doesn't move every time a hint comes and goes between keystrokes.
+    private var stripHold = false
+    var stripChips: [ChipView] { [waitChip, fixChip, explainChip] }
     private(set) var helpButton = NSButton()
     var buttons: [NSButton] = []
     private let moreButton = NSButton()
@@ -201,6 +207,8 @@ final class PaneView: NSView, ShellSessionDelegate {
     /// The status row under the editor box (chips centered, even space above and below).
     static let statusHeight: CGFloat = 30
     static let chipHeight: CGFloat = 20
+    /// The status strip between the input line and the status row (see `strip`).
+    static let stripHeight: CGFloat = 24
     /// Space between the line at the top of the input area and the editor box.
     static let cardMargin: CGFloat = 12
     /// The input grows to show all of a long command or paste, up to the pane's height
@@ -267,6 +275,13 @@ final class PaneView: NSView, ShellSessionDelegate {
         addSubview(header)
         buildBar()
         addSubview(footer)
+        strip.seamless = true
+        strip.isHidden = true
+        stripLabel.font = .systemFont(ofSize: 11)
+        stripLabel.lineBreakMode = .byTruncatingTail
+        strip.addSubview(stripLabel)
+        for c in stripChips { strip.addSubview(c) }
+        addSubview(strip)
         bar.seamless = true
         addSubview(bar)
         surfaceView.setAccessibilityLabel("Terminal output")
@@ -418,11 +433,6 @@ final class PaneView: NSView, ShellSessionDelegate {
         helpButton.toolTip = "Keyboard shortcuts (⌘/)"
         helpButton.action = #selector(AppDelegate.showShortcuts(_:))
         footer.addSubview(helpButton)
-        footer.onHover = { [weak self] inside in
-            guard let self, self.footerHovered != inside else { return }
-            self.footerHovered = inside
-            self.needsLayout = true
-        }
     }
 
     /// Expanded mode opens a tall editing area (about 45% of the pane),
@@ -440,9 +450,11 @@ final class PaneView: NSView, ShellSessionDelegate {
 
     private var cardHeight: CGFloat { editorTextHeight + 8 }
 
+    private var stripRoom: CGFloat { stripVisible ? Self.stripHeight : 0 }
+
     private var barHeight: CGFloat {
         guard editorEnabled else { return Self.statusHeight }
-        return cardHeight + Self.cardMargin + Self.statusHeight
+        return cardHeight + Self.cardMargin + Self.statusHeight + stripRoom
     }
 
     /// The terminal's room for a one-line input. A taller input resting at the
@@ -450,7 +462,15 @@ final class PaneView: NSView, ShellSessionDelegate {
     private var reservedBarHeight: CGFloat {
         if fullscreenProgram { return 0 }
         guard editorEnabled else { return Self.statusHeight }
-        return editor.lineHeight + editor.textContainerInset.height * 2 + 8 + Self.cardMargin + Self.statusHeight
+        return editor.lineHeight + editor.textContainerInset.height * 2 + 8 + Self.cardMargin + Self.statusHeight + stripRoom
+    }
+
+    /// Whether the status strip has something to show (and so takes room under the input).
+    private func updateStripVisible() {
+        let content = editorEnabled && !fullscreenProgram
+            && (stripChips.contains { !$0.text.isEmpty } || (!hintIsKeyTips && hintFull.length > 0))
+        if editor.string.isEmpty || !editorEnabled || fullscreenProgram { stripHold = false } else if content { stripHold = true }
+        stripVisible = content || stripHold
     }
 
     override func layout() {
@@ -479,6 +499,7 @@ final class PaneView: NSView, ShellSessionDelegate {
     private func layoutPane() {
         super.layout()
         let w = bounds.width
+        updateStripVisible()
         let headerH = showsHeader && !fullscreenProgram ? Self.headerHeight : 0
         header.isHidden = headerH == 0
         header.frame = NSRect(x: 0, y: bounds.height - headerH, width: w, height: headerH)
@@ -514,9 +535,10 @@ final class PaneView: NSView, ShellSessionDelegate {
         let target = NSRect(x: 0, y: reserved, width: w, height: max(0, bounds.height - reserved - headerH))
         if surfaceView.frame != target { surfaceView.frame = target }
         // Where the input line goes: right under the output when it's short, else at the bottom.
-        let h = barHeight - Self.statusHeight
-        let barY = followTop.map { max(Self.statusHeight, $0 - h) } ?? Self.statusHeight
-        bar.floating = barY > Self.statusHeight + 0.5
+        let h = barHeight - Self.statusHeight - stripRoom
+        let barBottom = Self.statusHeight + stripRoom
+        let barY = followTop.map { max(barBottom, $0 - h) } ?? barBottom
+        bar.floating = barY > barBottom + 0.5
         let fillBottom: CGFloat = fullscreenProgram ? 0 : Self.statusHeight
         inputAreaFill.frame = NSRect(x: 0, y: fillBottom, width: w, height: max(0, target.minY - fillBottom))
         dimView.frame = target
@@ -589,7 +611,7 @@ final class PaneView: NSView, ShellSessionDelegate {
 
         // Reserve room for the actions menu before placing any chips.
         let y = ((Self.statusHeight - Self.chipHeight) / 2).rounded()
-        let onInputLine: [ChipView] = []
+        let onInputLine: [ChipView] = stripChips
         let chips = ([cwdChip, recChip, waitChip, reconnectChip, afterChip, watchChip, logChip, forwardChip, badgeChip, contextChip, envChip, nodeChip, broadcastChip, shareChip, branchChip, prChip, conflictChip, changesChip,
                      portChip, heavyChip, serverChip, statusChip, testsChip, fixChip, hintChip, explainChip, aliasChip] + pluginChipViews).filter { c in !onInputLine.contains { $0 === c } }
         let moreX = w - pad - 18
@@ -657,7 +679,7 @@ final class PaneView: NSView, ShellSessionDelegate {
         updateFading()
         let hintW = rowEnd - x - 10
         // Too narrow for the whole hint: drop tips from the right ("⇥ complete   ↑ history   …").
-        var shown = hintFull
+        var shown = hintIsKeyTips ? hintFull : NSAttributedString()
         while shown.size().width > hintW, let cut = shown.string.range(of: "   ", options: .backwards) {
             shown = shown.attributedSubstring(from: NSRange(location: 0, length: NSRange(cut, in: shown.string).location))
         }
@@ -665,21 +687,24 @@ final class PaneView: NSView, ShellSessionDelegate {
         hintLabel.isHidden = hintW < 60 || shown.length == 0
         hintLabel.frame = NSRect(x: x, y: y + (Self.chipHeight - 15) / 2, width: max(0, hintW), height: 15)
 
-        // Nothing to act on (just the folder, branch and standing key tips): the status row
-        // fades to nothing but a faint actions button, so there's no band under the input.
-        // It comes back when something needs you (a fix, a warning, a running server…), while
-        // you type (hints), and on hover. The terminal keeps its size, so nothing moves.
-        let actionable = chips.contains { !$0.isHidden && $0 !== cwdChip && $0 !== branchChip } || !overflowChips.isEmpty
-            || (!hintLabel.isHidden && !hintIsKeyTips)
-        footerQuiet = editorEnabled && !fullscreenProgram && !actionable && !footerHovered && Services.shared.config.keyTips != "always"
-        footer.seamless = footerQuiet
-        if footerQuiet {
-            cwdChip.isHidden = true
-            branchChip.isHidden = true
-            hintLabel.isHidden = true
-            helpButton.isHidden = true
-            moreButton.contentTintColor = theme.foreground.withAlphaComponent(0.22)
+        // The status strip: its actions first, then the message, lined up with the input's text.
+        strip.isHidden = !stripVisible || fullscreenProgram || !editorEnabled
+        strip.frame = NSRect(x: 0, y: Self.statusHeight, width: w, height: stripRoom)
+        var sx = rowStart
+        let sy = ((Self.stripHeight - Self.chipHeight) / 2).rounded()
+        for chip in stripChips {
+            chip.isHidden = chip.text.isEmpty
+            guard !chip.isHidden else { continue }
+            let cw = min(chip.preferredWidth, max(0, rowEnd - sx))
+            chip.frame = NSRect(x: sx, y: sy, width: cw, height: Self.chipHeight)
+            sx = chip.frame.maxX + spacing
         }
+        let message = hintIsKeyTips ? NSAttributedString() : hintFull
+        if !stripLabel.attributedStringValue.isEqual(to: message) { stripLabel.attributedStringValue = message }
+        stripLabel.toolTip = hintLabel.toolTip
+        stripLabel.isHidden = message.length == 0
+        stripLabel.frame = NSRect(x: sx, y: sy + (Self.chipHeight - 15) / 2, width: max(0, rowEnd - sx), height: 15)
+
     }
 
     // MARK: Background image
@@ -1094,7 +1119,7 @@ final class PaneView: NSView, ShellSessionDelegate {
     }
 
     private func setHint(_ title: String?, _ detail: String?, keys: Bool = false) {
-        hintIsKeyTips = keys && (title ?? "").isEmpty
+        hintIsKeyTips = (keys || detail == Self.runningTipsRow) && (title ?? "").isEmpty
         let t = theme
         let s = NSMutableAttributedString()
         if let title, !title.isEmpty {

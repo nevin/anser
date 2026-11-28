@@ -232,6 +232,8 @@ enum SelfTest {
     /// Clicking the empty space under a pane's input line (above its footer) focuses that pane.
     @MainActor
     static func emptyAreaFocusChecks(_ pane: PaneView, _ wc: TerminalWindowController) async {
+        // The space under the input only exists while it follows the output (an opt-in setting).
+        Services.shared.setInlineInputForTest(true)
         _ = await wait(10) { pane.session.atPrompt }
         pane.run("clear # anser-selftest")
         _ = await wait(10) { pane.session.atPrompt }
@@ -281,32 +283,34 @@ enum SelfTest {
         window.makeKeyAndOrderFront(nil)
         wc.close(other)
 
-        // The status row shows only when there's something to act on (or the mouse is on it).
+        // By default the input rests on the status row; the strip between them shows only
+        // when it has something (a hint while typing, Edit & retry after a failure).
+        Services.shared.setInlineInputForTest(false)
         func settle() async { await sleep(0.4); pane.needsLayout = true; pane.layoutSubtreeIfNeeded() }
+        func onStatusRow() -> Bool { abs(pane.bar.frame.minY - pane.footer.frame.maxY) < 0.5 }
         pane.focus()
         pane.run("true # anser-selftest")
         _ = await wait(10) { pane.session.atPrompt }
         await settle()
-        let idle = pane.footerQuiet
+        let idle = !pane.stripVisible && onStatusRow() && !pane.footer.isHidden
         pane.editor.setTextForTests("git commit -m x")
         await settle()
-        let typing = pane.footerQuiet
+        let typing = pane.stripVisible && !pane.strip.isHidden && pane.bar.frame.minY >= pane.strip.frame.maxY - 0.5
+            && pane.surfaceView.frame.minY >= pane.bar.frame.maxY - 0.5
         pane.editor.setTextForTests("")
+        await settle()
+        let cleared = !pane.stripVisible && onStatusRow()
         pane.run("false # anser-selftest")
         _ = await wait(10) { pane.session.atPrompt }
         await settle()
-        let failed = pane.footerQuiet
+        let failed = pane.stripVisible && pane.fixChip.superview === pane.strip && !pane.fixChip.isHidden
         pane.run("true # anser-selftest")
         _ = await wait(10) { pane.session.atPrompt }
         await settle()
-        pane.footer.onHover?(true)
-        await settle()
-        let hovered = pane.footerQuiet
-        pane.footer.onHover?(false)
-        await settle()
-        check("the status row hides when there's nothing to act on, and shows while typing, after a failure and on hover",
-              idle && !typing && !failed && !hovered && pane.footerQuiet,
-              "idle \(idle) typing \(typing) failed \(failed) hovered \(hovered) after \(pane.footerQuiet) (true = hidden)")
+        check("the status strip shows only when it has something, pushing the input up",
+              idle && typing && cleared && failed && !pane.stripVisible && onStatusRow(),
+              "idle \(idle) typing \(typing) cleared \(cleared) failed \(failed) after \(pane.stripVisible) input \(pane.bar.frame) strip \(pane.strip.frame) footer \(pane.footer.frame)")
+        Services.shared.setInlineInputForTest(true)
     }
 
     /// A branch switched outside the tab (another app, another tab) shows without a new prompt.
@@ -1812,9 +1816,11 @@ enum SelfTest {
               timedBlock.flatMap { pane.blocksOverlay.timeLabel($0) }?.range(of: #"^\d\d:\d\d:\d\d$"#, options: .regularExpression) != nil,
               timedBlock.flatMap { pane.blocksOverlay.timeLabel($0) } ?? "no block")
         check("no duplicate prompt waiting in the terminal", lastLine.contains("line3"), String(lastLine))
+        // "Input line follows the output" is off by default; the checks below that rely on it turn it on.
+        Services.shared.setInlineInputForTest(true)
         pane.needsLayout = true
         pane.layoutSubtreeIfNeeded()
-        check("the input line sits right under the output by default", pane.followTop != nil && pane.bar.frame.minY > pane.footer.frame.maxY,
+        check("with the setting on, the input line sits right under the output", pane.followTop != nil && pane.bar.frame.minY > pane.footer.frame.maxY,
               "followTop=\(pane.followTop.map { "\(Int($0))" } ?? "bottom") input=\(pane.bar.frame) footer=\(pane.footer.frame)")
         check("the status row stays at the bottom while the input line follows the output",
               pane.footer.frame.minY == 0 && !pane.footer.isHidden && pane.cwdChip.superview === pane.footer && pane.helpButton.superview === pane.footer)
@@ -1822,7 +1828,7 @@ enum SelfTest {
         Services.shared.setInlineInputForTest(false)
         pane.needsLayout = true
         pane.layoutSubtreeIfNeeded()
-        check("with the setting off, the input line stays at the bottom",
+        check("by default (setting off), the input line stays at the bottom",
               pane.followTop == nil && pane.bar.frame.minY == pane.footer.frame.maxY && pane.surfaceView.frame.minY >= pane.barTopForTest - 0.5)
         Services.shared.setInlineInputForTest(true)
         pane.needsLayout = true

@@ -198,7 +198,7 @@ public struct AnserConfig: Codable, Sendable {
     /// The input line sits right under the last output line until the screen
     /// fills, instead of at the bottom; the status row stays at the bottom.
     /// (Replaces `editorFollowsOutput`, which was off by default.)
-    public var inlineInput: Bool = true
+    public var inlineInput: Bool = false
     /// Show macOS's "Last login: …" line when a tab opens.
     public var showLoginMessage: Bool = false
     /// Between commands in the scrollback. "time" (default): a faint line between commands
@@ -402,7 +402,7 @@ public struct AnserConfig: Codable, Sendable {
       "restoreSession": true,
       "restoreDrafts": true,
       "shellPrompt": "hidden",
-      "inlineInput": true,
+      "inlineInput": false,
       "showLoginMessage": false,
       "commandSeparator": "time",
       "keyTips": "auto",

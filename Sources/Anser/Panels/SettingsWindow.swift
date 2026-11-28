@@ -17,7 +17,7 @@ final class SettingsWindowController: NSWindowController, NSComboBoxDelegate {
     }
 
     private let toggles: [Toggle] = [
-        Toggle(section: .editor, path: ["inlineInput"], title: "Input line follows the output (the status row stays at the bottom)", defaultValue: true),
+        Toggle(section: .editor, path: ["inlineInput"], title: "Input line follows the output (instead of resting at the bottom)", defaultValue: false),
         Toggle(section: .editor, path: ["editor", "autoPopup"], title: "Show completions while typing", defaultValue: true),
         Toggle(section: .editor, path: ["editor", "ghostText"], title: "Suggest from history as gray text", defaultValue: true),
         Toggle(section: .editor, path: ["aiCompletions"], title: "When history has nothing, ask a local AI model (Ollama) for the gray text", defaultValue: false),
@@ -343,7 +343,6 @@ final class SettingsWindowController: NSWindowController, NSComboBoxDelegate {
                 [label("Keyboard tips:"), tipsPopup],
             ]),
             note("The line after each command shows who ran it, on which Mac, and when it started. Shell prompt and line changes apply to new tabs."),
-            note("The status row under the input shows only when there's something to act on, or when you point at it. With keyboard tips set to Always, it stays visible with the tips."),
             editorToggles,
         ])
 

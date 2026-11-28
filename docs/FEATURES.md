@@ -35,7 +35,7 @@ Settings → Profiles (or `"profiles"` in `config.json`) applies settings by ssh
 
 ## The command editor
 
-- **The input line flows with the output.** You type on the line right after the last command, on the terminal's own background, and the status row (folder, branch, hints) stays at the bottom. When the screen is full, or you scroll back, it rests just above the status row. While a command keeps printing, the input stays at the bottom instead of drifting down line by line, and follows the output again at the next prompt. Its ❯ sits on the terminal's first column, under the ❯ of the commands above, and pressing Enter with nothing typed does nothing (no empty ❯ rows). Turn off **Settings → Editor → Input line follows the output** to keep it at the bottom.
+- **The input line rests at the bottom, on the status row.** Output sits above it. Between the two, a **status strip** appears only when there's something for right now: a mistake or "Did you mean…" as you type, the argument hint, Edit & retry or Explain after a failure, "waiting for y/n", AI notes and one-time tips. It pushes the input up while it's there and goes away when it's empty; while you type it stays until the input is cleared, so the output doesn't jump between keystrokes. The status row itself (folder, branch, chips, keyboard tips) is always there. Its ❯ sits on the terminal's first column, under the ❯ of the commands above, and pressing Enter with nothing typed does nothing (no empty ❯ rows). Turn on **Settings → Editor → Input line follows the output** to have the input sit right under the last output instead.
 
 - **Mistakes as you type.** Once you move past it, a command that doesn't exist gets a red dotted underline, with "Did you mean…" in the status row. So does a quote or bracket left open.
 - **Bracket matching.** The bracket matching the one beside the cursor is highlighted.
@@ -121,7 +121,6 @@ Settings → Profiles (or `"profiles"` in `config.json`) applies settings by ssh
 
 ## A calm status row
 
-- **Hidden when there's nothing to do.** With only the folder, branch and keyboard tips to show, the status row fades away, leaving a faint ⋯ button in the corner. It comes back when something needs you (Edit & retry, a fix, a warning, a server, REC…), while you type (argument hints), and when you point at it. The terminal keeps its size, so nothing moves. With Settings → Editor → Keyboard tips set to Always, it stays visible.
 - Chips have one color per meaning: **red** something went wrong, **orange** something is waiting (on you, or queued to run), **blue** information (servers, watching, a loaded environment), **green** a suggestion (an alias, a fix, loading a `.env`).
 - At most four chips show besides the folder and branch, most important first; the rest go under a **+N** chip (orange when one of them needs attention). **REC**, **Sharing** and **all panes** never go under +N, since they change who sees the tab or where typing goes.
 - Suggestions fade after 20 seconds so they don't nag; move the mouse over one to bring it back. With Reduce Motion or Increase Contrast on (System Settings → Accessibility), they don't fade.
