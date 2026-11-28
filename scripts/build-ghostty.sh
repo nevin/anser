@@ -23,19 +23,48 @@ if [[ ! -d "$src/.git" ]]; then
   git init -q "$src"
   git -C "$src" remote add origin https://github.com/ghostty-org/ghostty.git
 fi
-if [[ "$(git -C "$src" rev-parse HEAD 2>/dev/null)" != "$GHOSTTY_REV" ]]; then
-  git -C "$src" fetch --depth 1 origin "$GHOSTTY_REV"
-  git -C "$src" checkout -q --detach FETCH_HEAD
-fi
-
-# Apply Anser's small patches (each is skipped if already applied).
-for p in "$root"/patches/*.patch; do
-  if git -C "$src" apply --check "$p" 2>/dev/null; then
-    git -C "$src" apply "$p"
-  elif ! git -C "$src" apply --reverse --check "$p" 2>/dev/null; then
-    echo "Patch does not apply: $p" >&2; exit 1
+# Anser's patches stack (later ones build on earlier ones), so they're applied together onto
+# pristine upstream, and a stamp records which set is in the tree. Rebuilding with the same
+# patches skips this step; changed patches (or a new GHOSTTY_REV) start again from pristine.
+# Edits made in the tree but not yet saved to patches/ are never thrown away silently.
+stamp="$src/.git/anser-patches"
+want="$( { echo "$GHOSTTY_REV"; cat "$root"/patches/*.patch; } | shasum -a 256 | cut -c1-64)"
+tree_hash() { git -C "$src" diff | shasum -a 256 | cut -c1-64; }
+have="" have_tree=""
+[[ -f "$stamp" ]] && read -r have have_tree < "$stamp"
+if [[ "$have" != "$want" ]]; then
+  # Edits in the tree that no stamp accounts for (made by hand, or by an older version of
+  # this script) are kept unless applying the patches gives exactly the same tree.
+  edits="$(mktemp)"; trap 'rm -f "$edits"' EXIT
+  git -C "$src" diff > "$edits"
+  unsaved=0
+  [[ -s "$edits" && "$(tree_hash)" != "$have_tree" && "${GHOSTTY_DISCARD_EDITS:-}" != 1 ]] && unsaved=1
+  if [[ "$(git -C "$src" rev-parse HEAD 2>/dev/null)" != "$GHOSTTY_REV" ]]; then
+    if (( unsaved )); then
+      echo "$src has edits that aren't in patches/; rerun with GHOSTTY_DISCARD_EDITS=1 to drop them." >&2; exit 1
+    fi
+    git -C "$src" checkout -q -- .
+    git -C "$src" fetch --depth 1 origin "$GHOSTTY_REV"
+    git -C "$src" checkout -q --detach FETCH_HEAD
   fi
-done
+  git -C "$src" checkout -q -- .
+  rm -f "$stamp"
+  for p in "$root"/patches/*.patch; do
+    if ! git -C "$src" apply "$p"; then
+      echo "Patch does not apply: $p" >&2
+      (( unsaved )) && { git -C "$src" checkout -q -- .; git -C "$src" apply "$edits"; echo "(your edits in $src were put back)" >&2; }
+      exit 1
+    fi
+  done
+  if (( unsaved )) && ! git -C "$src" diff | cmp -s - "$edits"; then
+    git -C "$src" checkout -q -- .
+    git -C "$src" apply "$edits"
+    echo "$src has edits that aren't in patches/ (left as they were)." >&2
+    echo "Save them into the patch first, or rerun with GHOSTTY_DISCARD_EDITS=1 to drop them." >&2
+    exit 1
+  fi
+  echo "$want $(tree_hash)" > "$stamp"
+fi
 
 (cd "$src" && "$zig_dir/zig" build -Doptimize=ReleaseFast -Demit-xcframework=true \
   -Demit-macos-app=false -Dxcframework-target=native -Dsentry=false)

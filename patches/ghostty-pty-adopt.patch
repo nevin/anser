@@ -1,8 +1,8 @@
 diff --git a/include/ghostty.h b/include/ghostty.h
-index 1661451a2..e28abee95 100644
+index 1661451a2..ce815b82c 100644
 --- a/include/ghostty.h
 +++ b/include/ghostty.h
-@@ -534,6 +534,11 @@ typedef struct {
+@@ -534,6 +534,16 @@
    const char* GHOSTTY_NULLABLE initial_input;
    bool wait_after_command;
    ghostty_surface_context_e context;
@@ -11,10 +11,15 @@ index 1661451a2..e28abee95 100644
 +  int pty_fd;
 +  const uint8_t* GHOSTTY_NULLABLE initial_output;
 +  size_t initial_output_len;
++  // Anser: rewrites the adopted pty's output before it's parsed, on the read
++  // thread. Sets *out to a malloc'd buffer (Ghostty frees it) or NULL;
++  // returns true while it holds back part of a sequence.
++  bool (*GHOSTTY_NULLABLE output_filter)(void* GHOSTTY_NULLABLE, const uint8_t* GHOSTTY_NONNULL, size_t, uint8_t* GHOSTTY_NULLABLE* GHOSTTY_NONNULL, size_t* GHOSTTY_NONNULL);
++  void* GHOSTTY_NULLABLE output_filter_userdata;
  } ghostty_surface_config_s;
  
  typedef struct {
-@@ -1274,6 +1279,10 @@ typedef struct {
+@@ -1274,6 +1284,10 @@
    uint32_t index;
  } ghostty_prompt_mark_s;
  GHOSTTY_API size_t ghostty_surface_prompt_marks(ghostty_surface_t, ghostty_prompt_mark_s*, size_t);
@@ -26,34 +31,36 @@ index 1661451a2..e28abee95 100644
  
  #ifdef __APPLE__
 diff --git a/src/Surface.zig b/src/Surface.zig
-index 1d200cf4e..62ec8422b 100644
+index 1d200cf4e..452b059ca 100644
 --- a/src/Surface.zig
 +++ b/src/Surface.zig
-@@ -697,6 +697,8 @@ pub fn init(
+@@ -697,6 +697,9 @@
              .term = config.term,
              .rt_pre_exec_info = .init(config),
              .rt_post_fork_info = .init(config),
 +            .adopt_fd = if (comptime @hasField(apprt.runtime.Surface, "adopt_pty_fd")) rt_surface.adopt_pty_fd else null,
 +            .initial_output = if (comptime @hasField(apprt.runtime.Surface, "adopt_initial_output")) rt_surface.adopt_initial_output else "",
++            .output_filter = if (comptime @hasField(apprt.runtime.Surface, "adopt_output_filter")) rt_surface.adopt_output_filter else null,
          });
          errdefer io_exec.deinit();
  
 diff --git a/src/apprt/embedded.zig b/src/apprt/embedded.zig
-index 52af1b6d6..799fb1965 100644
+index 52af1b6d6..9df865859 100644
 --- a/src/apprt/embedded.zig
 +++ b/src/apprt/embedded.zig
-@@ -454,6 +454,10 @@ pub const Surface = struct {
+@@ -454,6 +454,11 @@
      cursor_pos: apprt.CursorPos,
      inspector: ?*Inspector = null,
  
 +    /// Anser: set only while the core surface initializes (it copies them).
 +    adopt_pty_fd: ?std.posix.fd_t = null,
 +    adopt_initial_output: []const u8 = "",
++    adopt_output_filter: ?@import("../termio.zig").Exec.OutputFilter = null,
 +
      /// The current title of the surface. The embedded apprt saves this so
      /// that getTitle works without the implementer needing to save it.
      title: ?[:0]const u8 = null,
-@@ -499,6 +503,18 @@ pub const Surface = struct {
+@@ -499,6 +504,23 @@
  
          /// Context for the new surface
          context: apprt.surface.NewSurfaceContext = .window,
@@ -69,10 +76,15 @@ index 52af1b6d6..799fb1965 100644
 +        /// Copied during ghostty_surface_new.
 +        initial_output: ?[*]const u8 = null,
 +        initial_output_len: usize = 0,
++
++        /// Anser: rewrites the adopted pty's output before it's parsed
++        /// (see termio.Exec.OutputFilter). Called on the read thread.
++        output_filter: ?*const fn (?*anyopaque, [*]const u8, usize, *?[*]u8, *usize) callconv(.c) bool = null,
++        output_filter_userdata: ?*anyopaque = null,
      };
  
      pub fn init(self: *Surface, app: *App, opts: Options) !void {
-@@ -612,6 +628,18 @@ pub const Surface = struct {
+@@ -612,6 +634,20 @@
              config.@"wait-after-command" = true;
          }
  
@@ -82,16 +94,18 @@ index 52af1b6d6..799fb1965 100644
 +        if (opts.adopt_pty and opts.pty_fd >= 0) {
 +            self.adopt_pty_fd = opts.pty_fd;
 +            if (opts.initial_output) |p| self.adopt_initial_output = p[0..opts.initial_output_len];
++            if (opts.output_filter) |f| self.adopt_output_filter = .{ .func = f, .userdata = opts.output_filter_userdata };
 +        }
 +        defer {
 +            self.adopt_pty_fd = null;
 +            self.adopt_initial_output = "";
++            self.adopt_output_filter = null;
 +        }
 +
          // Initialize our surface right away. We're given a view that is
          // ready to use.
          try self.core_surface.init(
-@@ -2074,6 +2102,33 @@ pub const CAPI = struct {
+@@ -2074,6 +2110,33 @@
          return false;
      }
  
@@ -126,10 +140,10 @@ index 52af1b6d6..799fb1965 100644
          ptr.deinit();
      }
 diff --git a/src/termio/Exec.zig b/src/termio/Exec.zig
-index a10001f7a..87eec4425 100644
+index a10001f7a..a63b3fdb2 100644
 --- a/src/termio/Exec.zig
 +++ b/src/termio/Exec.zig
-@@ -44,20 +44,33 @@ const FlatpakHostCommand = if (!build_config.flatpak) struct {
+@@ -44,20 +44,33 @@
  /// The subprocess state for our exec backend.
  subprocess: Subprocess,
  
@@ -164,7 +178,7 @@ index a10001f7a..87eec4425 100644
  }
  
  /// Call to initialize the terminal state as necessary for this backend.
-@@ -114,6 +127,10 @@ pub fn threadEnter(
+@@ -114,6 +127,10 @@
          // as a special case in os/flatpak.zig) since the
          // command is on the host.
          .flatpak => null,
@@ -175,7 +189,7 @@ index a10001f7a..87eec4425 100644
      } else return error.ProcessNotStarted;
      errdefer if (process) |*p| p.deinit();
  
-@@ -137,11 +154,16 @@ pub fn threadEnter(
+@@ -137,11 +154,17 @@
      errdefer termios_timer.deinit();
  
      // Start our read thread
@@ -193,11 +207,12 @@ index a10001f7a..87eec4425 100644
 +            pipe[0],
 +            self.subprocess.initial_output,
 +            self.recent,
++            self.subprocess.output_filter,
 +        });
      read_thread.setName(global.io(), "io-reader") catch {};
  
      // Setup our threadata backend state to be our own
-@@ -174,7 +196,7 @@ pub fn threadEnter(
+@@ -174,7 +197,7 @@
                  flatpakExit,
              ),
  
@@ -206,7 +221,7 @@ index a10001f7a..87eec4425 100644
          }
      }
  
-@@ -582,6 +604,16 @@ pub const Config = struct {
+@@ -582,8 +605,46 @@
  
      rt_pre_exec_info: Command.RtPreExecInfo,
      rt_post_fork_info: Command.RtPostForkInfo,
@@ -220,21 +235,52 @@ index a10001f7a..87eec4425 100644
 +    /// Anser: output to show before anything read from the adopted pty
 +    /// (the history of a shell that's being reattached). Copied in init.
 +    initial_output: []const u8 = "",
++
++    /// Anser: rewrites output before it's parsed (for an adopted pty).
++    output_filter: ?OutputFilter = null,
  };
  
++/// Anser: the embedder's output filter. Called on the read thread with
++/// output that may hold something to rewrite (see `mayNeedFilter`), or
++/// while it's still holding back an unfinished sequence. It sets `out` to
++/// a malloc'd buffer (freed here) or null, and returns true while it
++/// holds back bytes.
++pub const OutputFilter = struct {
++    func: *const fn (?*anyopaque, [*]const u8, usize, *?[*]u8, *usize) callconv(.c) bool,
++    userdata: ?*anyopaque,
++
++    /// iTerm2 pictures (ESC ] 1337;File=), the only thing filtered today.
++    const marker = "\x1b]1337;File=";
++
++    /// Whether `data` has the start of a sequence to filter, or may have
++    /// one cut off at its end.
++    pub fn mayNeedFilter(data: []const u8) bool {
++        var i: usize = 0;
++        while (std.mem.indexOfScalarPos(u8, data, i, 0x1b)) |at| {
++            const k = @min(data.len - at, marker.len);
++            if (std.mem.eql(u8, data[at .. at + k], marker[0..k])) return true;
++            i = at + 1;
++        }
++        return false;
++    }
++};
++
  const Subprocess = struct {
-@@ -596,6 +628,10 @@ const Subprocess = struct {
+     const c = @import("posix_c");
+ 
+@@ -596,6 +657,11 @@
      pty: ?Pty = null,
      process: ?Process = null,
  
 +    /// Anser: see Config.adopt_fd. Owned by us until start moves it into pty.
 +    adopt_fd: ?posix.fd_t = null,
 +    initial_output: []const u8 = "",
++    output_filter: ?OutputFilter = null,
 +
      rt_pre_exec_info: Command.RtPreExecInfo,
      rt_post_fork_info: Command.RtPostForkInfo,
  
-@@ -606,6 +642,9 @@ const Subprocess = struct {
+@@ -606,6 +672,9 @@
  
          /// Flatpak DBus command
          flatpak: FlatpakHostCommand,
@@ -244,7 +290,7 @@ index a10001f7a..87eec4425 100644
      };
  
      const ArgsFormatter = struct {
-@@ -868,11 +907,24 @@ const Subprocess = struct {
+@@ -868,11 +937,25 @@
          // https://github.com/ghostty-org/ghostty/discussions/7769
          if (cwd) |pwd| try env.put("PWD", pwd);
  
@@ -266,10 +312,11 @@ index a10001f7a..87eec4425 100644
              .args = args,
 +            .adopt_fd = adopt_fd,
 +            .initial_output = initial_output,
++            .output_filter = if (adopt_fd != null) cfg.output_filter else null,
  
              .rt_pre_exec_info = cfg.rt_pre_exec_info,
              .rt_post_fork_info = cfg.rt_post_fork_info,
-@@ -887,6 +939,7 @@ const Subprocess = struct {
+@@ -887,6 +970,7 @@
      pub fn deinit(self: *Subprocess) void {
          self.stop();
          if (self.pty) |*pty| pty.deinit();
@@ -277,10 +324,11 @@ index a10001f7a..87eec4425 100644
          if (self.env) |*env| env.deinit();
          self.arena.deinit();
          self.* = undefined;
-@@ -900,6 +953,28 @@ const Subprocess = struct {
+@@ -899,6 +983,28 @@
+         write: Pty.Fd,
      } {
          assert(self.pty == null and self.process == null);
- 
++
 +        // Anser: adopt an existing pty. There's nothing to spawn; the
 +        // embedder reports the exit of the process behind it.
 +        if (comptime builtin.target.os.tag != .windows) {
@@ -302,11 +350,10 @@ index a10001f7a..87eec4425 100644
 +                return .{ .read = fd, .write = fd };
 +            }
 +        }
-+
+ 
          // This function is funny because on POSIX systems it can
          // fail in the forked process. This is flipped to true if
-         // we're in an error state in the forked process (child
-@@ -1127,6 +1202,10 @@ const Subprocess = struct {
+@@ -1127,6 +1233,10 @@
                  _ = cmd.wait() catch |err|
                      log.err("error waiting for command to exit: {}", .{err});
              },
@@ -317,7 +364,7 @@ index a10001f7a..87eec4425 100644
          }
  
          self.process = null;
-@@ -1409,7 +1488,13 @@ pub const ReadThread = struct {
+@@ -1409,7 +1519,14 @@
          bufs: [buffer_count][buffer_capacity]u8 = undefined,
      };
  
@@ -328,11 +375,12 @@ index a10001f7a..87eec4425 100644
 +        quit: posix.fd_t,
 +        initial_output: []const u8,
 +        recent: ?*RecentOutput,
++        output_filter: ?OutputFilter,
 +    ) void {
          // Always close our end of the pipe when we exit.
          defer _ = posix.system.close(quit);
  
-@@ -1438,6 +1523,11 @@ pub const ReadThread = struct {
+@@ -1438,6 +1555,11 @@
              return;
          }
  
@@ -344,18 +392,48 @@ index a10001f7a..87eec4425 100644
          // Shared pipeline
          var pipeline: Pipeline = .{};
  
-@@ -1496,6 +1586,7 @@ pub const ReadThread = struct {
+@@ -1475,6 +1597,9 @@
+             gather_thread.setName(global.io(), "io-gather") catch {};
+         }
+ 
++        // Anser: the output filter is holding back part of a sequence.
++        var filter_holding = false;
++
+         // This thread is the parse stage. We consume batches in ring
+         // order until the gather stage reports the stream is over and
+         // the ring is drained.
+@@ -1495,7 +1620,24 @@
+             // Once the surface is closing nobody will see this output, so
              // drop it: parsing up to a full ring of a flooding program's
              // output only delays the close the app thread is waiting on.
-             if (!io.renderer_state.closing.load(.acquire)) io.processOutput(batch);
-+            if (recent) |r| r.append(batch);
+-            if (!io.renderer_state.closing.load(.acquire)) io.processOutput(batch);
++            filtered: {
++                // Anser: let the embedder rewrite what needs it (iTerm2
++                // pictures); everything else goes straight to the parser.
++                if (output_filter) |f| if (filter_holding or OutputFilter.mayNeedFilter(batch)) {
++                    var out: ?[*]u8 = null;
++                    var out_len: usize = 0;
++                    filter_holding = f.func(f.userdata, batch.ptr, batch.len, &out, &out_len);
++                    if (out) |p| {
++                        defer std.c.free(p);
++                        const shown = p[0..out_len];
++                        if (!io.renderer_state.closing.load(.acquire)) io.processOutput(shown);
++                        if (recent) |r| r.append(shown);
++                    }
++                    break :filtered;
++                };
++                if (!io.renderer_state.closing.load(.acquire)) io.processOutput(batch);
++                if (recent) |r| r.append(batch);
++            }
  
              {
                  pipeline.mutex.lockUncancelable(global.io());
-@@ -2370,3 +2461,71 @@ test "init frees the env when it fails" {
+@@ -2368,5 +2510,83 @@
+             else => return err,
+         };
          try testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
-     }
- }
++    }
++}
 +
 +/// Anser: the last couple of megabytes of output of an adopted terminal,
 +/// so the embedder can hand them to whoever shows this shell next (after
@@ -378,7 +456,7 @@ index a10001f7a..87eec4425 100644
 +        errdefer alloc.destroy(self);
 +        self.* = .{ .alloc = alloc, .buf = try alloc.alloc(u8, capacity) };
 +        return self;
-+    }
+     }
 +
 +    pub fn destroy(self: *RecentOutput) void {
 +        const alloc = self.alloc;
@@ -424,3 +502,13 @@ index a10001f7a..87eec4425 100644
 +        return rest;
 +    }
 +};
++
++test "Anser: output filter only sees possible iTerm2 pictures" {
++    const testing = std.testing;
++    try testing.expect(!OutputFilter.mayNeedFilter("plain text\x1b[0m"));
++    try testing.expect(OutputFilter.mayNeedFilter("a\x1b]1337;File=inline=1:AAAA\x07"));
++    // Cut off at the end of a batch.
++    try testing.expect(OutputFilter.mayNeedFilter("a\x1b]13"));
++    try testing.expect(OutputFilter.mayNeedFilter("a\x1b"));
++    try testing.expect(!OutputFilter.mayNeedFilter("\x1b]1337;CurrentDir=/tmp\x07"));
+ }

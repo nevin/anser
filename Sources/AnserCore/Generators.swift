@@ -27,7 +27,9 @@ public struct ShellEnvironment: Sendable {
         for var line in text.split(separator: "\n").map(String.init) {
             if line.hasPrefix("alias ") { line.removeFirst(6) }
             guard let eq = line.firstIndex(of: "=") else { continue }
-            let name = String(line[..<eq])
+            var name = String(line[..<eq])
+            // zsh quotes names with special characters ('gc!'=…); the alias itself is gc!.
+            if let tok = ShellLexer.tokenize(name).first, tok.kind == .word, tok.raw == name { name = tok.value }
             var value = String(line[line.index(after: eq)...])
             if let tok = ShellLexer.tokenize(value).first, tok.kind == .word, tok.raw == value { value = tok.value }
             out[name] = value

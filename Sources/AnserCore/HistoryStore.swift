@@ -455,6 +455,31 @@ public final class HistoryStore: @unchecked Sendable {
         return nil
     }
 
+    /// The program to name a running command after (tab titles). In a chain such as
+    /// `cd app && npm test`, steps that only set things up (cd, export, source…) are skipped.
+    public static func titleProgram(_ cmd: String) -> String? {
+        let setup: Set<String> = ["cd", "pushd", "popd", "export", "source", ".", "set", "unset", "clear", "true", "builtin"]
+        var segments: [String] = []
+        var current = "", quote: Character?
+        let chars = Array(cmd)
+        var i = 0
+        while i < chars.count {
+            let c = chars[i]
+            if let q = quote { if c == q { quote = nil }; current.append(c); i += 1; continue }
+            if c == "'" || c == "\"" { quote = c; current.append(c); i += 1; continue }
+            let next: Character? = i + 1 < chars.count ? chars[i + 1] : nil
+            if c == ";" || c == "\n" || (c == "&" && next == "&") || (c == "|" && next == "|") {
+                segments.append(current); current = ""
+                i += (c == ";" || c == "\n") ? 1 : 2
+                continue
+            }
+            current.append(c); i += 1
+        }
+        segments.append(current)
+        let names = segments.compactMap { programName($0) }
+        return names.first { !setup.contains($0) } ?? names.first
+    }
+
     // MARK: Import
 
     /// Imports ~/.zsh_history and ~/.bash_history once.

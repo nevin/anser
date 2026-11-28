@@ -3,10 +3,33 @@ import Carbon.HIToolbox
 import GhosttyKit
 import AnserCore
 
+/// Turns iTerm2 pictures into kitty ones in an adopted pty's output. Ghostty calls it on its
+/// read thread (only for output that may hold a picture, or while one is cut off), never twice at once.
+final class OutputFilterBox {
+    var filter = InlineImageFilter()
+
+    static let callback: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<UInt8>, Int,
+                                         UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>, UnsafeMutablePointer<Int>) -> Bool = { ud, input, len, out, outLen in
+        out.pointee = nil
+        outLen.pointee = 0
+        guard let ud else { return false }
+        let box = Unmanaged<OutputFilterBox>.fromOpaque(ud).takeUnretainedValue()
+        let shown = box.filter.feed(Data(bytes: input, count: len))
+        if !shown.isEmpty, let p = malloc(shown.count)?.assumingMemoryBound(to: UInt8.self) {
+            shown.copyBytes(to: p, count: shown.count)
+            out.pointee = p
+            outLen.pointee = shown.count
+        }
+        return box.filter.holding
+    }
+}
+
 /// An NSView that hosts one libghostty terminal surface (GPU-rendered by
 /// Ghostty itself) and forwards keyboard, mouse and IME input to it.
 final class TerminalSurfaceView: NSView, NSTextInputClient {
     private(set) var surface: ghostty_surface_t?
+    /// An adopted pty's picture filter, used on Ghostty's read thread. Released after the surface.
+    private var outputFilter: OutputFilterBox?
     weak var pane: PaneView?
     var cellSize: CGSize = .zero
 
@@ -42,7 +65,18 @@ final class TerminalSurfaceView: NSView, NSTextInputClient {
 
         if let wd = workingDirectory { cfg.working_directory = UnsafePointer(c(wd)) }
         if let command { cfg.command = UnsafePointer(c(command)) }
-        if let fd = adoptPTY { cfg.adopt_pty = true; cfg.pty_fd = fd }
+        var initialOutput = initialOutput
+        if let fd = adoptPTY {
+            cfg.adopt_pty = true; cfg.pty_fd = fd
+            // Ghostty shows kitty pictures, not iTerm2 ones: convert them as output is read
+            // (a plain tab's `attach` helper does the same).
+            let box = OutputFilterBox()
+            outputFilter = box
+            cfg.output_filter = OutputFilterBox.callback
+            cfg.output_filter_userdata = Unmanaged.passUnretained(box).toOpaque()
+            var replayFilter = InlineImageFilter()
+            initialOutput = [UInt8](replayFilter.feed(Data(initialOutput)))
+        }
         var vars = env.map { ghostty_env_var_s(key: UnsafePointer(c($0.key)), value: UnsafePointer(c($0.value))) }
         vars.withUnsafeMutableBufferPointer { buf in
             cfg.env_vars = buf.baseAddress

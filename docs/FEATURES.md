@@ -121,6 +121,7 @@ Settings → Profiles (or `"profiles"` in `config.json`) applies settings by ssh
 
 ## A calm status row
 
+- **Hidden when there's nothing to do.** With only the folder, branch and keyboard tips to show, the status row fades away, leaving a faint ⋯ button in the corner. It comes back when something needs you (Edit & retry, a fix, a warning, a server, REC…), while you type (argument hints), and when you point at it. The terminal keeps its size, so nothing moves. With Settings → Editor → Keyboard tips set to Always, it stays visible.
 - Chips have one color per meaning: **red** something went wrong, **orange** something is waiting (on you, or queued to run), **blue** information (servers, watching, a loaded environment), **green** a suggestion (an alias, a fix, loading a `.env`).
 - At most four chips show besides the folder and branch, most important first; the rest go under a **+N** chip (orange when one of them needs attention). **REC**, **Sharing** and **all panes** never go under +N, since they change who sees the tab or where typing goes.
 - Suggestions fade after 20 seconds so they don't nag; move the mouse over one to bring it back. With Reduce Motion or Increase Contrast on (System Settings → Accessibility), they don't fade.
@@ -332,7 +333,7 @@ You can switch to the imported theme and font in the same step. Themes go to `~/
   - ⌘1–9 jump to a tab, ⇧⌘[ / ⇧⌘] switch to the previous or next one.
 - **Splits:** ⌘D splits right, ⇧⌘D splits down, ⌘[ / ⌘] move between panes.
 - **Appearance** (⌘,): font, text sizes, 725 color themes, background opacity, cursor shape and padding. Changes apply live.
-- **Background** (Settings → Appearance): **Solid colour**, **See-through** (the desktop shows through; Colour opacity goes down to 10%), or **Image**: a picture of your own behind the terminal and the input line, set to Fill, Fit, Stretch or Center. Colour opacity sets how much of the theme colour covers the picture, so text stays readable. The status row stays solid.
+- **Background** (Settings → Appearance): **Solid color**, **See-through** (the desktop shows through; Color opacity goes down to 10%), or **Image**: a picture of your own behind the terminal and the input line, set to Fill, Fit, Stretch or Center. Color opacity sets how much of the theme color covers the picture, so text stays readable. The status row stays solid.
 - **Programmable.** `~/.config/anser/config.json` holds abbreviations, keybindings (`run:`, `insert:`, `snippet:`, `action:`, `ghostty:`), and extra Ghostty settings. Custom completions go in `~/.config/anser/completions/*.json`, and they can run scripts to produce suggestions. The config reloads when you save it.
 - **A status row you can click:**
   - The folder chip opens recent folders (⌘J); Enter `cd`s there.

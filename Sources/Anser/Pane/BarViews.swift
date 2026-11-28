@@ -32,6 +32,21 @@ final class BarView: NSView {
         }
     }
 
+    /// Called when the mouse enters (true) or leaves (false), once set.
+    var onHover: ((Bool) -> Void)? { didSet { updateTrackingAreas() } }
+    private var hoverArea: NSTrackingArea?
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        hoverArea = nil
+        guard onHover != nil else { return }
+        let a = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+        addTrackingArea(a)
+        hoverArea = a
+    }
+    override func mouseEntered(with event: NSEvent) { onHover?(true) }
+    override func mouseExited(with event: NSEvent) { onHover?(false) }
+
     // Clicking anywhere in the bar focuses the editor (in a window that isn't in front too).
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) {
@@ -78,7 +93,7 @@ final class GutterView: NSView {
         let top = editor.textContainerInset.height - (scroll?.contentView.bounds.origin.y ?? 0)
         if running || (editor.lineCount <= 1 && !alwaysNumbers) {
             let glyph = running ? "" : "❯"
-            // The same glyph and weight as the "❯ command" rows in the output; the colour still shows the last exit.
+            // The same glyph and weight as the "❯ command" rows in the output; the color still shows the last exit.
             (glyph as NSString).draw(at: NSPoint(x: Self.promptInset, y: top), withAttributes: [.font: font, .foregroundColor: dimmed ? promptColor.withAlphaComponent(0.45) : promptColor])
             return
         }

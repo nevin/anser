@@ -14,12 +14,21 @@ XDG_CONFIG_HOME="$cfg" ANSER_SELFTEST_ONLY=window ANSER_SELFTEST_HOLD=1 ANSER_SH
     "$root/build/Anser.app/Contents/MacOS/Anser" >/dev/null 2>&1 &
 pid=$!
 for _ in $(seq 1 60); do [[ -f "$dir/results.txt" ]] && break; sleep 1; done
-wid="$(swift -e "import CoreGraphics
+# ALL=1 saves every window of the app (out-1.png, out-2.png, …); otherwise the tallest one.
+wids="$(swift -e "import CoreGraphics
 let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
 let w = list.filter { (\$0[kCGWindowOwnerPID as String] as? Int) == $pid && (\$0[kCGWindowLayer as String] as? Int) == 0 }
-    .max { ((\$0[kCGWindowBounds as String] as? [String: Double])?[\"Height\"] ?? 0) < ((\$1[kCGWindowBounds as String] as? [String: Double])?[\"Height\"] ?? 0) }
-print(w?[kCGWindowNumber as String] as? Int ?? 0)" 2>/dev/null)"
-if [[ -n "$wid" && "$wid" != 0 ]]; then screencapture -x -o -l "$wid" "$out" && echo "saved $out"; else echo "no window found"; fi
+    .sorted { ((\$0[kCGWindowBounds as String] as? [String: Double])?[\"Height\"] ?? 0) > ((\$1[kCGWindowBounds as String] as? [String: Double])?[\"Height\"] ?? 0) }
+for x in w { print(x[kCGWindowNumber as String] as? Int ?? 0) }" 2>/dev/null)"
+n=0
+for wid in $wids; do
+  [[ "$wid" == 0 ]] && continue
+  n=$((n + 1))
+  if [[ "${ALL:-}" == 1 ]]; then f="${out%.png}-$n.png"; else f="$out"; fi
+  screencapture -x -o -l "$wid" "$f" && echo "saved $f"
+  [[ "${ALL:-}" == 1 ]] || break
+done
+(( n )) || echo "no window found"
 kill "$pid" 2>/dev/null; sleep 1
 rm -rf "$cfg"
 cat "$dir/results.txt" 2>/dev/null

@@ -70,7 +70,7 @@ final class SettingsWindowController: NSWindowController, NSComboBoxDelegate {
     private let opacityLabel = NSTextField(labelWithString: "100%")
     private let opacityNote = NSTextField(labelWithString: "")
     private let backgroundPopup = NSPopUpButton()
-    static let backgroundModes = ["Solid colour", "See-through", "Image"]
+    static let backgroundModes = ["Solid color", "See-through", "Image"]
     private let imageButton = NSButton(title: "Choose Image…", target: nil, action: nil)
     private let imagePathLabel = NSTextField(labelWithString: "")
     private let imageFitPopup = NSPopUpButton()
@@ -320,7 +320,7 @@ final class SettingsWindowController: NSWindowController, NSComboBoxDelegate {
                 [label("Light theme:"), themeColumn],
                 [label("Background:"), backgroundPopup],
                 [label("Picture:"), NSStackView(views: [imageButton, imagePathLabel, imageFitPopup])],
-                [label("Colour opacity:"), NSStackView(views: [opacity, opacityLabel, opacityNote])],
+                [label("Color opacity:"), NSStackView(views: [opacity, opacityLabel, opacityNote])],
                 [label("Cursor:"), NSStackView(views: [cursorPopup, cursorBlink])],
                 [label("Padding:"), stepperRow(padding, paddingStepper, min: 0, max: 40, action: #selector(paddingChanged), unit: "px")],
             ]),
@@ -343,6 +343,7 @@ final class SettingsWindowController: NSWindowController, NSComboBoxDelegate {
                 [label("Keyboard tips:"), tipsPopup],
             ]),
             note("The line after each command shows who ran it, on which Mac, and when it started. Shell prompt and line changes apply to new tabs."),
+            note("The status row under the input shows only when there's something to act on, or when you point at it. With keyboard tips set to Always, it stays visible with the tips."),
             editorToggles,
         ])
 
@@ -556,7 +557,7 @@ final class SettingsWindowController: NSWindowController, NSComboBoxDelegate {
             tabView.addTabViewItem(item)
         }
         // A sidebar instead of tabs.
-        let sideW: CGFloat = 180, pageW: CGFloat = 680, h: CGFloat = 640
+        let sideW: CGFloat = 224, pageW: CGFloat = 680, h: CGFloat = 640
         tabView.tabViewType = .noTabsNoBorder
         tabView.delegate = sidebar
         tabView.frame = NSRect(x: sideW, y: 0, width: pageW, height: h)
@@ -569,6 +570,9 @@ final class SettingsWindowController: NSWindowController, NSComboBoxDelegate {
         sidebar.titles = tabView.tabViewItems.map(\.label)
         sidebar.onSelect = { [weak self] i in self?.tabView.selectTabViewItem(at: i) }
         sidebar.table.frame = NSRect(x: 0, y: 0, width: sideW, height: h - 52)
+        // The one column fills the sidebar, so section names aren't cut short.
+        sidebar.table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+        sidebar.table.tableColumns.first?.width = sideW - 16
         let sideScroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: sideW, height: h - 52))
         sideScroll.documentView = sidebar.table
         sideScroll.drawsBackground = false
@@ -1320,7 +1324,14 @@ final class SettingsSidebar: NSObject, NSTableViewDataSource, NSTableViewDelegat
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let icon = NSImageView(image: NSImage(systemSymbolName: Self.symbols[titles[row]] ?? "circle", accessibilityDescription: nil) ?? NSImage())
         icon.contentTintColor = .controlAccentColor
+        // A fixed-size icon: in a stack view it would otherwise be squeezed out by a long name.
+        icon.imageScaling = .scaleProportionallyDown
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([icon.widthAnchor.constraint(equalToConstant: 18), icon.heightAnchor.constraint(equalToConstant: 18)])
+        icon.setContentCompressionResistancePriority(.required, for: .horizontal)
         let l = NSTextField(labelWithString: titles[row])
+        l.lineBreakMode = .byTruncatingTail
+        l.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let v = NSStackView(views: [icon, l])
         v.spacing = 7
         v.edgeInsets = NSEdgeInsets(top: 0, left: 6, bottom: 0, right: 6)

@@ -35,7 +35,7 @@ final class LibraryWindowController: NSWindowController, NSTableViewDataSource, 
         /// What the empty list says, and what its button does.
         var empty: String {
             switch self {
-            case .everything: "Nothing matches."
+            case .everything: "Nothing saved yet. Right-click a command in the terminal → Save to Notebook, or type to search your history and shell aliases."
             case .notebook: "Save commands you want to keep: right-click any command in the terminal → Save to Notebook. Commands with several steps (workflows) show here too."
             case .runbooks: "Runbooks are Markdown checklists whose code blocks run with one click."
             case .aliases: "Short names for long commands, working in every tab."
@@ -213,6 +213,8 @@ final class LibraryWindowController: NSWindowController, NSTableViewDataSource, 
 
     func controlTextDidChange(_ obj: Notification) { reload() }
 
+    static let shellAliasPrefix = "from your shell setup · "
+
     /// Every item of a kind (search applied by the caller).
     private func load(_ s: Section) -> [Item] {
         guard let pane else { return [] }
@@ -254,7 +256,7 @@ final class LibraryWindowController: NSWindowController, NSTableViewDataSource, 
             }
             let mine = Set(book.aliases.map(\.name))
             out += pane.session.env.aliases.filter { !mine.contains($0.key) }.sorted { $0.key < $1.key }.map { name, value in
-                Item(section: .aliases, title: name, detail: "from your shell setup · " + value, symbol: s.symbol, primaryTitle: "Put in Editor",
+                Item(section: .aliases, title: name, detail: Self.shellAliasPrefix + value, symbol: s.symbol, primaryTitle: "Put in Editor",
                      primary: { [weak pane] in pane?.insertIntoEditor(name + " ") })
             }
             return out
@@ -306,6 +308,12 @@ final class LibraryWindowController: NSWindowController, NSTableViewDataSource, 
             guard section == .everything || section == s else { continue }
             let list = load(s).filter(matches)
             counts[s] = list.count
+            if section == .everything, s == .aliases, words.isEmpty {
+                // Aliases from your shell setup (often hundreds from a framework) would bury what
+                // you saved; they join "Everything" when you search, and stay under Aliases.
+                all += list.filter { !$0.detail.hasPrefix(Self.shellAliasPrefix) }
+                continue
+            }
             all += section == .everything && s == .history ? Array(list.prefix(20)) : list
         }
         items = all
@@ -319,7 +327,7 @@ final class LibraryWindowController: NSWindowController, NSTableViewDataSource, 
         emptyButton.title = manageTitle
         manageButton.title = manageTitle
         manageButton.isHidden = section == .everything
-        countLabel.stringValue = isEmpty ? "" : "\(items.count) item\(items.count == 1 ? "" : "s")" + (section == .everything && words.isEmpty ? " · type to search history too" : "")
+        countLabel.stringValue = isEmpty ? "" : "\(items.count) item\(items.count == 1 ? "" : "s")" + (section == .everything && words.isEmpty ? " · type to search history and shell aliases too" : "")
         updateButtons()
     }
 

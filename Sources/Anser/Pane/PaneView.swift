@@ -18,7 +18,7 @@ final class PaneView: NSView, ShellSessionDelegate {
     /// Settings → Appearance → Background → Image: behind the terminal and the input line.
     let backgroundImageView = NSView()
     /// Between the terminal and the status row (room kept for the input line): the same
-    /// colour, at the same opacity, as the terminal's own background.
+    /// color, at the same opacity, as the terminal's own background.
     let inputAreaFill = NSView()
     let card = CardView()
     let gutter = GutterView()
@@ -134,6 +134,12 @@ final class PaneView: NSView, ShellSessionDelegate {
     private let hintLabel = NSTextField(labelWithString: "")
     /// The whole hint; the label shows as much of it as fits.
     private var hintFull = NSAttributedString()
+    /// The hint row shows only the standing key tips (nothing to act on).
+    private var hintIsKeyTips = false
+    /// The mouse is over the status row: show all of it.
+    private var footerHovered = false
+    /// The status row has nothing to act on, so it draws (almost) nothing.
+    private(set) var footerQuiet = false
     private(set) var helpButton = NSButton()
     var buttons: [NSButton] = []
     private let moreButton = NSButton()
@@ -412,6 +418,11 @@ final class PaneView: NSView, ShellSessionDelegate {
         helpButton.toolTip = "Keyboard shortcuts (⌘/)"
         helpButton.action = #selector(AppDelegate.showShortcuts(_:))
         footer.addSubview(helpButton)
+        footer.onHover = { [weak self] inside in
+            guard let self, self.footerHovered != inside else { return }
+            self.footerHovered = inside
+            self.needsLayout = true
+        }
     }
 
     /// Expanded mode opens a tall editing area (about 45% of the pane),
@@ -653,6 +664,22 @@ final class PaneView: NSView, ShellSessionDelegate {
         if !hintLabel.attributedStringValue.isEqual(to: shown) { hintLabel.attributedStringValue = shown }
         hintLabel.isHidden = hintW < 60 || shown.length == 0
         hintLabel.frame = NSRect(x: x, y: y + (Self.chipHeight - 15) / 2, width: max(0, hintW), height: 15)
+
+        // Nothing to act on (just the folder, branch and standing key tips): the status row
+        // fades to nothing but a faint actions button, so there's no band under the input.
+        // It comes back when something needs you (a fix, a warning, a running server…), while
+        // you type (hints), and on hover. The terminal keeps its size, so nothing moves.
+        let actionable = chips.contains { !$0.isHidden && $0 !== cwdChip && $0 !== branchChip } || !overflowChips.isEmpty
+            || (!hintLabel.isHidden && !hintIsKeyTips)
+        footerQuiet = editorEnabled && !fullscreenProgram && !actionable && !footerHovered && Services.shared.config.keyTips != "always"
+        footer.seamless = footerQuiet
+        if footerQuiet {
+            cwdChip.isHidden = true
+            branchChip.isHidden = true
+            hintLabel.isHidden = true
+            helpButton.isHidden = true
+            moreButton.contentTintColor = theme.foreground.withAlphaComponent(0.22)
+        }
     }
 
     // MARK: Background image
@@ -974,6 +1001,7 @@ final class PaneView: NSView, ShellSessionDelegate {
             let s = NSMutableAttributedString(string: "💡 ", attributes: [.font: NSFont.systemFont(ofSize: 11)])
             s.append(NSAttributedString(string: tip.replacingOccurrences(of: "Tip: ", with: ""),
                                         attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: theme.yellow]))
+            hintIsKeyTips = false
             setHintText(s)
             hintLabel.toolTip = tip + "\nTips show once. Turn them off in Settings → Editor → Keyboard tips."
             if tipShownAt == nil {
@@ -1058,6 +1086,7 @@ final class PaneView: NSView, ShellSessionDelegate {
 
     /// A colored note in the status row (editor mode, AI, a mistake).
     private func setNote(_ label: String, _ text: String, _ color: NSColor) {
+        hintIsKeyTips = false
         let s = NSMutableAttributedString(string: label + "  ", attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: color])
         s.append(NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: color.withAlphaComponent(0.85)]))
         setHintText(s)
@@ -1065,6 +1094,7 @@ final class PaneView: NSView, ShellSessionDelegate {
     }
 
     private func setHint(_ title: String?, _ detail: String?, keys: Bool = false) {
+        hintIsKeyTips = keys && (title ?? "").isEmpty
         let t = theme
         let s = NSMutableAttributedString()
         if let title, !title.isEmpty {
@@ -1446,14 +1476,14 @@ final class PaneView: NSView, ShellSessionDelegate {
     var displayTitle: String {
         if session.isRemote, let host = session.remoteHost {
             let short = host.components(separatedBy: ".").first ?? host
-            if let r = session.running, !r.command.isEmpty, let p = HistoryStore.programName(r.command) {
+            if let r = session.running, !r.command.isEmpty, let p = HistoryStore.titleProgram(r.command) {
                 return "⇄ \(short) · \((p as NSString).lastPathComponent)"
             }
             return "⇄ " + short
         }
         if let r = session.running, !r.command.isEmpty {
             if titleFromProgram, !title.isEmpty { return title }
-            return HistoryStore.programName(r.command).map { ($0 as NSString).lastPathComponent } ?? r.command
+            return HistoryStore.titleProgram(r.command).map { ($0 as NSString).lastPathComponent } ?? r.command
         }
         if !session.integrated, !title.isEmpty { return title }
         let cwd = session.cwd
@@ -1646,7 +1676,10 @@ final class PaneView: NSView, ShellSessionDelegate {
         closed = true
         // Quitting keeps the shell (it comes back next launch); closing the pane ends it.
         TabShare.share(for: self)?.stop()
-        let keep = session.persistent && (keepShellOnClose || (AppDelegate.shared.isTerminating && AppDelegate.shared.keepingShellsOnQuit))
+        // A shell another tab has since opened (another window took it over) carries on there.
+        let openElsewhere = session.persistent && AppDelegate.shared.allPanes.contains { $0 !== self && !$0.closed && $0.session.id == session.id }
+        let keep = session.persistent && (keepShellOnClose || openElsewhere
+                                           || (AppDelegate.shared.isTerminating && AppDelegate.shared.keepingShellsOnQuit))
         if keep { SessionHost.shared.save(session) } else if session.persistent { SessionHost.shared.end(session.id) }
         runningTimer?.invalidate()
         followTimer?.invalidate()

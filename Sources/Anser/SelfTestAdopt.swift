@@ -130,6 +130,12 @@ extension SelfTest {
         _ = await wait(6) { pane.session.atPrompt }
         check("direct: a running program is seen on the terminal", busy && pane.direct?.busy == false)
 
+        // iTerm2 pictures are shown (turned into kitty ones), also when one arrives in pieces.
+        let rows = await pictureRows(pane, split: false)
+        check("direct: an iTerm2 picture is shown", rows >= 4, "rows between text: \(rows)")
+        let splitRows = await pictureRows(pane, split: true)
+        check("direct: …also when it arrives in pieces", splitRows >= 4, "rows between text: \(splitRows)")
+
         // Restart: let go of the tab, keeping the shell; it comes back with its history.
         wc.addTab(cwd: tmp)
         let kp = wc.focusedPane!
@@ -173,7 +179,26 @@ extension SelfTest {
         relay.run("echo relay-ok # anser-selftest")
         let relayed = await wait(10) { shown(relay).contains("relay-ok") }
         check("direct: the attach fallback still works", up && relay.direct == nil && relay.session.persistent && relayed, shown(relay))
+        let relayRows = await pictureRows(relay, split: false)
+        check("direct: the fallback shows iTerm2 pictures too", relayRows >= 4, "rows between text: \(relayRows)")
+        // Opened in another window on the fallback: closing the old tab mustn't end the shell.
+        let rid = relay.session.id
+        relay.run("export ANSER_KEPT=relay-9 # anser-selftest")
+        _ = await wait(10) { relay.session.atPrompt }
+        SessionHost.shared.save(relay.session)
+        SessionHost.shared.refreshLive()
+        PaneView.directKeptTabs = false
+        wc.addTab(restoring: .pane(cwd: tmp, session: rid))
+        let relay2 = wc.focusedPane!
+        PaneView.directKeptTabs = true
+        _ = await wait(10) { shown(relay).contains("another Anser window") }
+        if isOpen(relay), let i = wc.tabs.indices.first(where: { wc.panes(inTab: $0).contains { $0 === relay } }) { wc.closeTab(i) }
+        await sleep(0.5)
+        check("direct: on the fallback, closing the old tab keeps the shell", SessionHost.shared.liveIDs().contains(rid))
+        relay2.run("echo relay-again=$ANSER_KEPT # anser-selftest")
+        check("direct: …and the new tab has it", await wait(10) { shown(relay2).contains("relay-again=relay-9") }, shown(relay2))
         wc.closeTab(wc.tabs.count - 1)
+        _ = await wait(5) { !SessionHost.shared.liveIDs().contains(rid) }
 
         // Crash: the tab never hands its history back, but the 5-second snapshot already did.
         wc.addTab(cwd: tmp)
@@ -199,6 +224,31 @@ extension SelfTest {
         wc.closeTab(wc.tabs.count - 1)
         wc.window?.makeKeyAndOrderFront(nil)
         return results
+    }
+
+    /// Prints text, a 4-row iTerm2 picture, then more text, and returns how many rows apart the two
+    /// texts are: 1 when the picture is dropped, 4 or more when it's shown. `split` sends the
+    /// picture in two writes with a pause between them.
+    @MainActor
+    static func pictureRows(_ p: PaneView, split: Bool) async -> Int {
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+        let head = #"\033]1337;File=inline=1;width=4;height=4:"#
+        let half = png.count / 2
+        let picture = split
+            ? "printf '\(head)\(png.prefix(half))'; sleep 0.3; printf '\(png.dropFirst(half))\\a'"
+            : "printf '\(head)\(png)\\a'"
+        // The texts are built by printf so the typed command line doesn't contain them.
+        p.run("clear; printf '%s-%s\\n' pic top; \(picture); printf '%s-%s\\n' pic end # anser-selftest")
+        var gap = -1
+        _ = await wait(8) {
+            let lines = (p.surfaceView.viewportText() ?? "").components(separatedBy: "\n")
+            guard let top = lines.firstIndex(where: { $0.hasPrefix("pic-top") }),
+                  let end = lines.firstIndex(where: { $0.contains("pic-end") }) else { return false }
+            gap = end - top
+            return true
+        }
+        _ = await wait(5) { p.session.atPrompt }
+        return gap
     }
 }
 

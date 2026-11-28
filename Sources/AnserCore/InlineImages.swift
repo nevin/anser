@@ -16,6 +16,9 @@ public struct InlineImageFilter: Sendable {
 
     public init() {}
 
+    /// Part of a picture (or what may start one) is held back, waiting for more output.
+    public var holding: Bool { inImage || !pending.isEmpty }
+
     /// Feeds output; returns what to show now (images already converted).
     public mutating func feed(_ data: Data) -> Data {
         // Almost all output has no picture in it: hand it straight back.

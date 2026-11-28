@@ -76,7 +76,7 @@ What landed:
 
 Notes:
 - The environment is rebuilt in Swift from Ghostty's rules (TERM, TERMINFO, GHOSTTY_*, PATH, XDG_DATA_DIRS, MANPATH, TERM_PROGRAM_VERSION, PWD). `env = …` lines in the user's own Ghostty config aren't copied into direct shells yet.
-- On the relay path, a tab closed by `E` goes through the normal close, which asks the helper to end the shell that just moved to the other window. The direct path sets `keepShellOnClose` first. Worth fixing for the fallback too.
+- On the relay path, a tab closed by `E` goes through the normal close, which asks the helper to end the shell that just moved to the other window. The direct path sets `keepShellOnClose` first. Worth fixing for the fallback too. Fixed after 6.2.18: a closing tab never ends a shell another open tab has (`teardown`), with a `direct` check for the fallback.
 
 ## Phase 4: history survives quits, updates and crashes, about 0.5 day. Done (27 Nov), not released
 
@@ -101,6 +101,8 @@ What landed:
 - When a helper doesn't hand over (one from an older Anser after an update), Anser remembers its pid and later tabs skip the 1 s wait while it's running.
 - `SELFTEST_TIMEOUT` raises `scripts/selftest.sh`'s 300 s limit (the full run is longer now).
 - Decisions taken as recommended: shipped without the iTerm2 picture conversion in direct tabs (follow-up: port it into the Ghostty patch's iTerm2 `File=` handler); `attach` stays as the permanent fallback.
+
+Follow-up (after 6.2.18): iTerm2 pictures in direct tabs. Instead of decoding images in Zig, the patch got an output filter hook (`output_filter` / `output_filter_userdata` in `ghostty_surface_config_s`, `Exec.OutputFilter`). The read thread calls it only for batches that may hold `ESC ] 1337;File=` (or while it's holding part of one), and Anser runs the same `InlineImageFilter` the `attach` helper uses (`OutputFilterBox` in TerminalSurfaceView.swift). The replay is filtered too, and the recent-output ring keeps the converted output. Tests: three `direct` checks (a picture, a picture split across writes, the fallback); they fail with the hook off. `keptperf` is unchanged (0.99×).
 
 Original plan:
 

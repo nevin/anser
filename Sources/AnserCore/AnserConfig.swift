@@ -79,11 +79,11 @@ public struct AnserConfig: Codable, Sendable {
             if usesDark(systemIsDark: systemIsDark) { return nonEmpty(darkTheme) ?? nonEmpty(theme) }
             return nonEmpty(lightTheme) ?? Self.defaultLightTheme
         }
-        /// 0.1–1.0: how much of the background colour covers what's behind it
+        /// 0.1–1.0: how much of the background color covers what's behind it
         /// (the desktop, or `backgroundImage`). nil is solid.
         public var backgroundOpacity: Double?
         /// A picture behind the terminal (a file path, `~` allowed), seen through the
-        /// background colour at `backgroundOpacity`.
+        /// background color at `backgroundOpacity`.
         public var backgroundImage: String?
         /// How the picture fills the pane: "fill" (the default: covers it, cropping),
         /// "fit" (all of it, with bars), "stretch", or "center" (actual size).
@@ -98,7 +98,7 @@ public struct AnserConfig: Codable, Sendable {
         public init() {}
 
         public var hasBackgroundImage: Bool { !(backgroundImage?.trimmingCharacters(in: .whitespaces).isEmpty ?? true) }
-        /// What's used: a picture needs the colour see-through to show (70% unless set).
+        /// What's used: a picture needs the color see-through to show (70% unless set).
         public var effectiveBackgroundOpacity: Double? {
             let o = backgroundOpacity ?? (hasBackgroundImage ? 0.7 : nil)
             return o.map { min(1, max(0.1, $0)) }

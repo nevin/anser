@@ -229,6 +229,12 @@ final class EventTests: XCTestCase {
         let zsh = "ll='ls -la'\ng=git\n"
         XCTAssertEqual(ShellEnvironment.parseAliases(zsh), ["ll": "ls -la", "g": "git"])
         XCTAssertEqual(ShellEnvironment.parseAliases("alias ll='ls -la'"), ["ll": "ls -la"])
+        XCTAssertEqual(HistoryStore.titleProgram("cd ~/app && git log --oneline"), "git")
+        XCTAssertEqual(HistoryStore.titleProgram("export A=1; source env.sh; FOO=1 npm test | tee out"), "npm")
+        XCTAssertEqual(HistoryStore.titleProgram("echo 'a && b' && make"), "echo")
+        XCTAssertEqual(HistoryStore.titleProgram("cd /tmp"), "cd")
+        XCTAssertEqual(HistoryStore.titleProgram("sudo vim /etc/hosts"), "vim")
+        XCTAssertEqual(ShellEnvironment.parseAliases("'gc!'='git commit --verbose --amend'\n-='cd -'"), ["gc!": "git commit --verbose --amend", "-": "cd -"])
     }
 
     func testConfigKeyNormalize() {

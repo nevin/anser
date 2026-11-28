@@ -88,6 +88,18 @@ enum SelfTest {
                 }
                 // Optional text in the input, e.g. a long command, to see how it looks.
                 if let t = shotEnv["ANSER_SHOT_INPUT"], !t.isEmpty { pane.editor.setTextForTests(t.replacingOccurrences(of: "\\n", with: "\n")) }
+                // Optional menu items to choose, by title, e.g. "Sidebar|Saved Panel|Settings…".
+                for title in (shotEnv["ANSER_SHOT_MENU"] ?? "").split(separator: "|").map(String.init) {
+                    func find(_ m: NSMenu) -> (NSMenu, Int)? {
+                        for (i, item) in m.items.enumerated() {
+                            if item.title == title, item.action != nil { return (m, i) }
+                            if let sub = item.submenu, let hit = find(sub) { return hit }
+                        }
+                        return nil
+                    }
+                    if let main = NSApp.mainMenu, let (m, i) = find(main) { m.update(); m.performActionForItem(at: i) } else { note("no menu item \(title)") }
+                    await sleep(0.8)
+                }
                 await sleep(1)
                 if !pane.editor.string.isEmpty { note("input \(pane.editor.string.debugDescription) issues \(pane.editor.issues.map(\.message))") }
                 note("input line top \(Int(pane.barTopForTest)), follows output: \(pane.followTop != nil)")
@@ -268,6 +280,33 @@ enum SelfTest {
         for w in NSApp.windows where !before.contains(ObjectIdentifier(w)) && w.windowController is TerminalWindowController { w.close() }
         window.makeKeyAndOrderFront(nil)
         wc.close(other)
+
+        // The status row shows only when there's something to act on (or the mouse is on it).
+        func settle() async { await sleep(0.4); pane.needsLayout = true; pane.layoutSubtreeIfNeeded() }
+        pane.focus()
+        pane.run("true # anser-selftest")
+        _ = await wait(10) { pane.session.atPrompt }
+        await settle()
+        let idle = pane.footerQuiet
+        pane.editor.setTextForTests("git commit -m x")
+        await settle()
+        let typing = pane.footerQuiet
+        pane.editor.setTextForTests("")
+        pane.run("false # anser-selftest")
+        _ = await wait(10) { pane.session.atPrompt }
+        await settle()
+        let failed = pane.footerQuiet
+        pane.run("true # anser-selftest")
+        _ = await wait(10) { pane.session.atPrompt }
+        await settle()
+        pane.footer.onHover?(true)
+        await settle()
+        let hovered = pane.footerQuiet
+        pane.footer.onHover?(false)
+        await settle()
+        check("the status row hides when there's nothing to act on, and shows while typing, after a failure and on hover",
+              idle && !typing && !failed && !hovered && pane.footerQuiet,
+              "idle \(idle) typing \(typing) failed \(failed) hovered \(hovered) after \(pane.footerQuiet) (true = hidden)")
     }
 
     /// A branch switched outside the tab (another app, another tab) shows without a new prompt.
