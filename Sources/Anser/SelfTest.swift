@@ -624,6 +624,36 @@ enum SelfTest {
         let after = sv.contentView.bounds.origin.y
         check("a long input scrolls", content > shown + 50 && atEnd > 0 && after < atEnd - 1,
               "content \(Int(content)) shown \(Int(shown)) at end \(Int(atEnd)) after wheel \(Int(after)) · wheel went to \(target)")
+        // Output and input scroll as one document, input at the end.
+        do {
+            pane.editor.setTextForTests("")
+            pane.run("seq 1 300 # anser-selftest")
+            _ = await wait(10) { pane.session.atPrompt && pane.session.blocks.last?.command.hasPrefix("seq 1 300") == true }
+            pane.window?.makeFirstResponder(pane.editor)
+            pane.editor.setCommand(text)
+            _ = await wait(3) { pane.needsLayout = true; pane.layoutSubtreeIfNeeded(); return pane.editor.lineCount >= 100 }
+            await sleep(0.4)
+            func wheel(_ dy: Int32) -> NSEvent? {
+                CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: dy, wheel2: 0, wheel3: 0).flatMap { NSEvent(cgEvent: $0) }
+            }
+            func top() -> String { (pane.surfaceView.viewportText() ?? "").split(separator: "\n").first.map(String.init) ?? "" }
+            _ = await wait(5) { pane.viewportAtBottom && sv.atEnd }
+            let liveTop = top(), endY = sv.contentView.bounds.minY
+            // Back, pointer over the output: the input (the end of the document) moves first.
+            if let e = wheel(120) { pane.surfaceView.scrollWheel(with: e) }
+            let inputFirst = await wait(2) { sv.contentView.bounds.minY < endY - 1 } && top() == liveTop
+            // Keep going back over the input: past its first line, the terminal's history scrolls.
+            for _ in 0..<80 { if let e = wheel(300) { sv.scrollWheel(with: e) }; await sleep(0.01) }
+            await sleep(0.4)
+            let reachedTop = sv.atTop, historyMoved = top() != liveTop
+            // Forward over the input: the terminal comes back to live output first, then the input to its end.
+            for _ in 0..<120 { if let e = wheel(-300) { sv.scrollWheel(with: e) }; await sleep(0.01) }
+            await sleep(0.4)
+            let backLive = top() == liveTop, backEnd = sv.atEnd
+            check("output and input scroll as one: the input first, then the terminal's history, and back",
+                  inputFirst && reachedTop && historyMoved && backLive && backEnd,
+                  "input moved first \(inputFirst) · input at top \(reachedTop) · history moved \(historyMoved) (top row \(top())) · live again \(backLive) · input at end \(backEnd)")
+        }
         // A huge command recalled or pasted: the input takes two thirds of the pane, scrolled to its end, caret there.
         pane.editor.setTextForTests("")
         _ = await wait(2) { pane.needsLayout = true; pane.layoutSubtreeIfNeeded(); return pane.editor.lineCount <= 1 }
@@ -3689,7 +3719,7 @@ enum SelfTest {
         let longScrolls = pane.editorScroll.hasVerticalScroller
         pane.editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         let longRan = await wait(10) { s.atPrompt && s.blocks.last?.command.contains(longArg) == true }
-        await sleep(0.5)
+        _ = await wait(5) { (pane.surfaceView.viewportText() ?? "").contains("20001") }
         let longOut = pane.surfaceView.viewportText() ?? ""
         check("a 20,000-character command runs whole", longRan && longScrolls && longOut.contains("20001"),
               "ran=\(longRan) scroller=\(longScrolls) · \(longOut.split(separator: "\n").suffix(3).joined(separator: " ⏎ "))")

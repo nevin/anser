@@ -350,3 +350,30 @@ final class PaneHeaderView: NSView {
     @objc private func close() { if let pane { pane.windowController?.closeAsking(pane) } }
 }
 
+
+
+/// The input's scroll view. Output and input scroll as one document (output above, input at
+/// the end): scrolling back past the input's first line carries on into the terminal's history,
+/// and scrolling forward brings the terminal back to live output before moving down the input.
+final class InputScrollView: NSScrollView {
+    weak var pane: PaneView?
+
+    /// The input is longer than it can show.
+    var scrolls: Bool { (documentView?.frame.height ?? 0) > contentView.bounds.height + 1 }
+    var atTop: Bool { contentView.bounds.minY <= 0.5 }
+    var atEnd: Bool { contentView.bounds.maxY >= (documentView?.frame.height ?? 0) - 0.5 }
+
+    override func scrollWheel(with event: NSEvent) {
+        if let pane, pane.unifiedScrollActive {
+            let back = event.scrollingDeltaY > 0
+            // Back past the input's first line: into the terminal's history.
+            if back, atTop || !scrolls { pane.surfaceView.scrollTerminal(with: event); return }
+            // Forward while the terminal shows history: back to live output first.
+            if !back, !pane.viewportAtBottom { pane.surfaceView.scrollTerminal(with: event); return }
+        }
+        super.scrollWheel(with: event)
+    }
+
+    /// The terminal hands over a wheel event that belongs to the input.
+    func scrollInput(with event: NSEvent) { super.scrollWheel(with: event) }
+}

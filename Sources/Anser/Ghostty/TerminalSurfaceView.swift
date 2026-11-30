@@ -514,6 +514,18 @@ final class TerminalSurfaceView: NSView, NSTextInputClient {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        // At a prompt with a long input, output and input scroll as one document (input at the end).
+        if let pane, pane.unifiedScrollActive, event.scrollingDeltaY != 0 {
+            let input = pane.editorScroll
+            let back = event.scrollingDeltaY > 0
+            if back, pane.viewportAtBottom, input.scrolls, !input.atTop { input.scrollInput(with: event); return }
+            if !back, pane.viewportAtBottom, input.scrolls, !input.atEnd { input.scrollInput(with: event); return }
+        }
+        scrollTerminal(with: event)
+    }
+
+    /// Scrolls the terminal itself (its history, or a program that takes the wheel).
+    func scrollTerminal(with event: NSEvent) {
         guard let surface else { return }
         var x = event.scrollingDeltaX
         var y = event.scrollingDeltaY
