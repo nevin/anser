@@ -295,7 +295,9 @@ final class GhosttyRuntime {
             let scrollbar = action.action.scrollbar
             let atBottom = scrollbar.offset >= scrollbar.total
                 || scrollbar.total - scrollbar.offset <= scrollbar.len
+            let total = scrollbar.total, len = scrollbar.len
             DispatchQueue.main.async {
+                pane?.historyChanged(total: total, len: len)
                 pane?.viewportChanged(atBottom: atBottom)
                 pane?.blocksOverlay.setNeedsRefresh()
             }

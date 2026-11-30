@@ -221,6 +221,7 @@ final class Services {
 
     /// Exercise optional editor following without changing the config file.
     func setInlineInputForTest(_ on: Bool) { config.inlineInput = on }
+    func setSingleScrollForTest(_ on: Bool) { config.singleScroll = on }
 
     /// Tests set profiles without touching the user's config file.
     func setProfilesForTest(_ p: [Profile]) { config.profiles = p }

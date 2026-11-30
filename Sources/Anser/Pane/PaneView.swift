@@ -172,7 +172,7 @@ final class PaneView: NSView, ShellSessionDelegate {
     private var rawDirty = false
     private var runningTimer: Timer?
     private var pendingRunningSwitch: DispatchWorkItem?
-    private var showRunning = false
+    private(set) var showRunning = false
     private var closed = false
     /// A full-screen program (vim, less…) is running: the bar steps aside.
     var fullscreenProgram = false
@@ -193,6 +193,17 @@ final class PaneView: NSView, ShellSessionDelegate {
     /// The input's line count at the last layout (typing re-lays out the pane only when it changes).
     private var laidOutEditorLines = 1
     private(set) var viewportAtBottom = true
+    /// One page: points scrolled up from the end of the input (see `documentLayout`).
+    var docScroll: CGFloat = 0
+    /// One page: how far the page can scroll up right now.
+    private(set) var docScrollMax: CGFloat = 0
+    /// One page: rows Anser itself has scrolled the terminal back by.
+    private(set) var docRows = 0
+    /// One page: top of the cursor's row from the terminal view's bottom, measured on live output.
+    var docCursorTop: CGFloat?
+    /// Scrollback rows above the live screen (from the terminal's scrollbar).
+    private(set) var historyRows = 0
+    var revealCaretPending = false
     private var followCheckScheduled = false
     /// While a command runs: where the input line was when it started, and whether
     /// its output has pushed the input down long enough to pin it at the bottom.
@@ -322,6 +333,9 @@ final class PaneView: NSView, ShellSessionDelegate {
     // MARK: Layout
 
     private func buildBar() {
+        let clip = InputClipView()
+        clip.pane = self
+        editorScroll.contentView = clip
         editorScroll.documentView = editor
         editorScroll.drawsBackground = false
         // No limit on length: past the pane's height the input scrolls, with the
@@ -449,6 +463,8 @@ final class PaneView: NSView, ShellSessionDelegate {
     }
 
     private var editorTextHeight: CGFloat {
+        // One page: the input is as tall as its text; the page scrolls, not the input.
+        if documentMode, !showRunning { return editorFullTextHeight }
         var lines = showRunning ? 1 : min(editor.lineCount, maxEditorLines)
         if editorExpanded, !showRunning { lines = min(max(lines, expandedLines), maxEditorLines) }
         return CGFloat(lines) * editor.lineHeight + editor.textContainerInset.height * 2
@@ -481,6 +497,7 @@ final class PaneView: NSView, ShellSessionDelegate {
 
     override func layout() {
         PerfProbe.time("pane layout") { layoutPane() }
+        if revealCaretPending { revealCaretIfNeeded() }
     }
 
     /// At a prompt, with the input line following short output, the empty space between it and
@@ -518,32 +535,40 @@ final class PaneView: NSView, ShellSessionDelegate {
         if showWelcome {
             welcome?.frame = NSRect(x: 10, y: welcomeY, width: min(440, w - 20), height: WelcomeView.height)
         }
-        // Where the input line goes. The cursor is measured from the terminal's top,
-        // which doesn't move when the terminal's height changes, so this can come first.
-        followTop = computeFollowTop()
-        var reserved = showWelcome ? welcomeBottom : reservedBarHeight
-        // An input of several lines (a long command from history, say) resting at the
-        // bottom would cover the last rows of output: make the terminal shorter instead,
-        // so the output moves up above it.
-        // Making room moves the output up, which can make the input "fit" under it again;
-        // letting go then would move the output back and flicker between the two. So keep
-        // the room while the input stays tall, unless the output is so short that it would
-        // still fit with the terminal back at full height.
-        let extra = barHeight - reserved
-        if showWelcome || fullscreenProgram || !editorEnabled || extra <= 0.5 {
-            roomForTallInput = false
-        } else if followTop == nil {
-            roomForTallInput = true
-        } else if let top = followTop, top - barHeight > extra + 40 {
-            roomForTallInput = false
-        }
-        if roomForTallInput { reserved = barHeight }
-        let target = NSRect(x: 0, y: reserved, width: w, height: max(0, bounds.height - reserved - headerH))
-        if surfaceView.frame != target { surfaceView.frame = target }
-        // Where the input line goes: right under the output when it's short, else at the bottom.
-        let h = barHeight - Self.statusHeight - stripRoom
+        let target: NSRect, h: CGFloat, barY: CGFloat
         let barBottom = Self.statusHeight + stripRoom
-        let barY = followTop.map { max(barBottom, $0 - h) } ?? barBottom
+        if documentMode, !showWelcome {
+            followTop = nil
+            roomForTallInput = false
+            (target, barY, h) = documentLayout(width: w, top: bounds.height - headerH)
+        } else {
+            leaveDocument()
+            // Where the input line goes. The cursor is measured from the terminal's top,
+            // which doesn't move when the terminal's height changes, so this can come first.
+            followTop = computeFollowTop()
+            var reserved = showWelcome ? welcomeBottom : reservedBarHeight
+            // An input of several lines (a long command from history, say) resting at the
+            // bottom would cover the last rows of output: make the terminal shorter instead,
+            // so the output moves up above it.
+            // Making room moves the output up, which can make the input "fit" under it again;
+            // letting go then would move the output back and flicker between the two. So keep
+            // the room while the input stays tall, unless the output is so short that it would
+            // still fit with the terminal back at full height.
+            let extra = barHeight - reserved
+            if showWelcome || fullscreenProgram || !editorEnabled || extra <= 0.5 {
+                roomForTallInput = false
+            } else if followTop == nil {
+                roomForTallInput = true
+            } else if let top = followTop, top - barHeight > extra + 40 {
+                roomForTallInput = false
+            }
+            if roomForTallInput { reserved = barHeight }
+            target = NSRect(x: 0, y: reserved, width: w, height: max(0, bounds.height - reserved - headerH))
+            if surfaceView.frame != target { surfaceView.frame = target }
+            // Where the input line goes: right under the output when it's short, else at the bottom.
+            h = barHeight - Self.statusHeight - stripRoom
+            barY = followTop.map { max(barBottom, $0 - h) } ?? barBottom
+        }
         bar.floating = barY > barBottom + 0.5
         let fillBottom: CGFloat = fullscreenProgram ? 0 : Self.statusHeight
         inputAreaFill.frame = NSRect(x: 0, y: fillBottom, width: w, height: max(0, target.minY - fillBottom))
@@ -565,13 +590,24 @@ final class PaneView: NSView, ShellSessionDelegate {
         footer.frame = NSRect(x: 0, y: 0, width: w, height: Self.statusHeight)
         let imageBottom: CGFloat = fullscreenProgram ? 0 : Self.statusHeight
         backgroundImageView.frame = NSRect(x: 0, y: imageBottom, width: w, height: max(0, bounds.height - imageBottom))
-        bar.frame = NSRect(x: 0, y: barY, width: w, height: h)
+        // On one page the input can reach past the visible band (scrolled partly off, or taller
+        // than the pane): the bar shows only the visible part and the card slides inside it.
+        var cardShift: CGFloat = 0
+        if documentMode, !bar.isHidden {
+            let lo = max(barY, barBottom), hi = min(barY + h, bounds.height - (showsHeader && !fullscreenProgram ? Self.headerHeight : 0))
+            bar.frame = NSRect(x: 0, y: lo, width: w, height: max(0, hi - lo))
+            cardShift = barY - lo
+            bar.clipsToBounds = true
+        } else {
+            bar.frame = NSRect(x: 0, y: barY, width: w, height: h)
+            bar.clipsToBounds = false
+        }
         let pad: CGFloat = 10
 
         card.isHidden = !editorEnabled
         // A little more room above the input line than below it.
         // From the left edge, so the ❯ can sit on the terminal's first column (by the sidebar's border).
-        card.frame = NSRect(x: 0, y: 4, width: max(40, w - pad), height: cardHeight)
+        card.frame = NSRect(x: 0, y: 4 + cardShift, width: max(40, w - pad), height: cardHeight)
         let textH = editorTextHeight
         let gw = showRunning ? 26 : gutter.preferredWidth
         gutter.frame = NSRect(x: pad + 4, y: 4, width: gw, height: textH)
@@ -1319,6 +1355,7 @@ final class PaneView: NSView, ShellSessionDelegate {
     func flash(_ text: String) { AppDelegate.shared.flash(self, text) }
 
     func sessionDidShowPrompt(_ session: ShellSession) {
+        docScroll = 0
         Startup.firstPrompt()
         // Back at a prompt: follow the output again.
         pinnedForRun = false
@@ -1737,5 +1774,162 @@ final class PaneView: NSView, ShellSessionDelegate {
         session.close(keepShell: keep)
         MemoryManager.shared.releaseSoon()
         NotificationCenter.default.removeObserver(self)
+    }
+}
+
+// MARK: - One page (Settings → "Output and input scroll as one page")
+//
+// The terminal and the input are one document: the terminal's history and output, then the
+// input at the end. One number, `docScroll` (points scrolled up from the end of the input),
+// places everything:
+//   • the terminal view keeps one size (one row taller than the room, that row tucked behind
+//     the status row) and only moves, so the shell never redraws for it;
+//   • moving it up makes room for a tall input; moving it down by part of a row, together with
+//     whole rows of the terminal's own scrollback, scrolls smoothly into the history;
+//   • the input sits right under the cursor's row, so it slides with the output.
+extension PaneView {
+    /// The one-page layout is on for this pane right now.
+    var documentMode: Bool {
+        Services.shared.config.singleScroll && Services.shared.config.inlineInput && editorEnabled
+            && !fullscreenProgram && !editorExpanded && surfaceView.cellSize.height > 0
+    }
+
+    /// The input's whole text, however long.
+    var editorFullTextHeight: CGFloat {
+        let inset = editor.textContainerInset.height * 2
+        let lines = editor.lineCount
+        if lines <= 30 { return CGFloat(max(1, lines)) * editor.lineHeight + inset }
+        guard let lm = editor.layoutManager, let tc = editor.textContainer else { return CGFloat(lines) * editor.lineHeight + inset }
+        lm.ensureLayout(for: tc)
+        return max(editor.lineHeight, ceil(lm.usedRect(for: tc).height)) + inset
+    }
+
+    private var rowHeightPoints: CGFloat { max(8, surfaceView.cellSize.height / (window?.backingScaleFactor ?? 2)) }
+
+    /// Lays out the terminal (returned frame) and where the input band goes (its bottom and height).
+    func documentLayout(width w: CGFloat, top: CGFloat) -> (NSRect, CGFloat, CGFloat) {
+        let scale = window?.backingScaleFactor ?? 2
+        let rowH = rowHeightPoints
+        let chrome = Self.statusHeight
+        let bottom = Self.statusHeight + (stripVisible ? Self.stripHeight : 0)
+        let height = max(rowH * 2, top - chrome + rowH)
+        let rest = chrome - rowH
+        // The input band: margin, card, its whole text.
+        let h = Self.cardMargin + editorTextHeight + 8
+        // The cursor's row, measured while the terminal shows live output (cached otherwise).
+        var cellH = rowH
+        if let surface = surfaceView.surface {
+            var x = 0.0, y = 0.0, cw = 0.0, ch = 0.0
+            ghostty_surface_ime_point(surface, &x, &y, &cw, &ch)
+            if ch > 0 { cellH = CGFloat(ch) }
+            if docRows == 0, viewportAtBottom, abs(surfaceView.frame.height - height) < 0.5 {
+                docCursorTop = height - CGFloat(y) + cellH
+            }
+        }
+        let c = docCursorTop ?? height
+        // At a hidden prompt the input takes the cursor's (empty) row; otherwise it goes below it.
+        let hiddenPrompt = !showRunning && session.atPrompt && session.integrated && Services.shared.config.shellPrompt == "hidden"
+        let textOffset = Self.cardMargin + editor.textContainerInset.height + editor.lineHeight / 2
+        let adj = hiddenPrompt ? -cellH / 2 + textOffset : -cellH - 2
+        // At the end of the page: the input's bottom on the status strip (lifting the output) or,
+        // with short output, right under it.
+        let o0 = max(rest, bottom + h - c - adj)
+        docScrollMax = max(0, o0 - rest) + CGFloat(historyRows) * rowH
+        if !unifiedScrollActive { docScroll = 0 }
+        docScroll = min(max(0, docScroll), docScrollMax)
+        let ou = o0 - docScroll
+        // Past the rest position: whole rows of the terminal's scrollback, plus a part-row offset.
+        var origin = ou
+        var rows = 0
+        let e = rest - ou
+        if e > 0.01 {
+            rows = Int((e / rowH).rounded(.up))
+            origin = rest + CGFloat(rows) * rowH - e
+        }
+        setDocumentRows(rows)
+        origin = (origin * scale).rounded() / scale
+        let frame = NSRect(x: 0, y: origin, width: w, height: (height * scale).rounded() / scale)
+        if surfaceView.frame != frame { surfaceView.frame = frame }
+        clipsToBounds = true
+        let inputTop = ou + c + adj
+        return (frame, inputTop - h, h)
+    }
+
+    /// Scrolls the terminal back by `rows` whole rows (Anser's own share of the scrolling).
+    private func setDocumentRows(_ rows: Int) {
+        guard rows != docRows else { return }
+        if rows == 0 { surfaceView.binding("scroll_to_bottom") } else { surfaceView.scrollLines(docRows - rows) }
+        docRows = rows
+    }
+
+    /// Back to the ordinary layout: undo Anser's own scrolling of the terminal.
+    func leaveDocument() {
+        docScroll = 0
+        if docRows != 0 { surfaceView.binding("scroll_to_bottom"); docRows = 0 }
+        docCursorTop = nil
+        clipsToBounds = false
+    }
+
+    /// A wheel or trackpad scroll over the terminal or the input, on one page.
+    func scrollDocument(with event: NSEvent) {
+        var dy = event.scrollingDeltaY
+        if !event.hasPreciseScrollingDeltas { dy *= rowHeightPoints }
+        guard dy != 0 else { return }
+        docScroll += dy
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+    }
+
+    /// Shift+↑/↓: the page moves by whole rows.
+    func scrollDocumentRows(_ n: Int) {
+        docScroll += CGFloat(n) * rowHeightPoints
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+    }
+
+    /// The terminal's scrollback changed size (rows above the live screen).
+    func historyChanged(total: UInt64, len: UInt64) {
+        let rows = Int(total > len ? total - len : 0)
+        guard rows != historyRows else { return }
+        historyRows = rows
+        if documentMode { needsLayout = true }
+    }
+
+    /// The caret moved or the text changed: on one page, keep the caret in view.
+    func documentCaretMoved() {
+        guard documentMode else { return }
+        revealCaretPending = true
+        needsLayout = true
+    }
+
+    /// Called at the end of a layout: scrolls the page so the caret is visible.
+    func revealCaretIfNeeded() {
+        guard revealCaretPending, documentMode, !bar.isHidden, let lm = editor.layoutManager else { return }
+        revealCaretPending = false
+        let ns = editor.string as NSString
+        let idx = min(editor.selectedRange().location, ns.length)
+        // Long text is laid out lazily: make sure the caret's line has a position.
+        lm.ensureLayout(forCharacterRange: NSRange(location: 0, length: min(ns.length, idx + 1)))
+        var r: NSRect
+        if ns.length == 0 {
+            r = NSRect(x: 0, y: 0, width: 1, height: editor.lineHeight)
+        } else if idx >= ns.length, ns.hasSuffix("\n"), lm.extraLineFragmentRect.height > 0 {
+            // After a final newline the caret is on the empty line below the text.
+            r = lm.extraLineFragmentRect
+        } else {
+            r = lm.lineFragmentRect(forGlyphAt: lm.glyphIndexForCharacter(at: min(idx, ns.length - 1)), effectiveRange: nil)
+        }
+        r.origin.y += editor.textContainerInset.height
+        let inPane = convert(r, from: editor)
+        let bottom = Self.statusHeight + (stripVisible ? Self.stripHeight : 0)
+        let top = bounds.height - (showsHeader ? Self.headerHeight : 0)
+        var delta: CGFloat = 0
+        if inPane.minY < bottom { delta = -(bottom - inPane.minY) }
+        else if inPane.maxY > top { delta = inPane.maxY - top }
+        guard abs(delta) > 0.5 else { return }
+        // On the last line: back to the very end of the page (the input's bottom edge too).
+        let lastLine = ns.length == 0 || ns.range(of: "\n", options: [], range: NSRange(location: min(idx, ns.length), length: ns.length - min(idx, ns.length))).location == NSNotFound
+        docScroll = delta < 0 && lastLine ? 0 : docScroll + delta
+        layoutPane()
     }
 }

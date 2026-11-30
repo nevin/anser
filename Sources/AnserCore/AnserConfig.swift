@@ -200,6 +200,9 @@ public struct AnserConfig: Codable, Sendable {
     /// (Replaces `editorFollowsOutput`, which was off by default.) On by default: resting at the
     /// bottom left a big empty gap between short output and the input.
     public var inlineInput: Bool = true
+    /// Output and input are one document: the input is the end of the terminal's scrollback,
+    /// sliding with it as you scroll, instead of a panel over the terminal.
+    public var singleScroll: Bool = true
     /// Show macOS's "Last login: …" line when a tab opens.
     public var showLoginMessage: Bool = false
     /// Between commands in the scrollback. "time" (default): a faint line between commands
@@ -313,6 +316,7 @@ public struct AnserConfig: Codable, Sendable {
         shellPrompt = try c.decodeIfPresent(String.self, forKey: .shellPrompt) ?? (compactPrompt ? "compact" : d.shellPrompt)
         fullscreenApps = try c.decodeIfPresent([String].self, forKey: .fullscreenApps) ?? d.fullscreenApps
         inlineInput = try c.decodeIfPresent(Bool.self, forKey: .inlineInput) ?? d.inlineInput
+        singleScroll = try c.decodeIfPresent(Bool.self, forKey: .singleScroll) ?? d.singleScroll
         showLoginMessage = try c.decodeIfPresent(Bool.self, forKey: .showLoginMessage) ?? d.showLoginMessage
         if let on = try? c.decodeIfPresent(Bool.self, forKey: .commandSeparator) { commandSeparator = on ? "line" : "none" }
         else {
@@ -404,6 +408,7 @@ public struct AnserConfig: Codable, Sendable {
       "restoreDrafts": true,
       "shellPrompt": "hidden",
       "inlineInput": true,
+      "singleScroll": true,
       "showLoginMessage": false,
       "commandSeparator": "time",
       "keyTips": "auto",

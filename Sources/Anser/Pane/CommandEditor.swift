@@ -191,6 +191,7 @@ final class CommandEditor: NSTextView {
 
     override func didChangeText() {
         super.didChangeText()
+        pane?.documentCaretMoved()
         PerfProbe.time("highlight+lint") { highlight() }
         PerfProbe.time("ghost text") { updateGhost() }
         if !programmatic { aiNote = nil }
@@ -204,6 +205,7 @@ final class CommandEditor: NSTextView {
 
     override func setSelectedRange(_ charRange: NSRange, affinity: NSSelectionAffinity, stillSelecting: Bool) {
         super.setSelectedRange(charRange, affinity: affinity, stillSelecting: stillSelecting)
+        pane?.documentCaretMoved()
         PerfProbe.time("caret: ghost") { updateGhost() }
         if !stillSelecting { PerfProbe.time("caret: hint") { pane?.updateHint() } }
         if charRange != lastExpanded { selectionStack.removeAll() }
@@ -405,8 +407,11 @@ final class CommandEditor: NSTextView {
 
         // Shift+↑/↓ scrolls the terminal above; in a command of several lines it still selects.
         case #selector(moveUpAndModifySelection(_:)), #selector(moveDownAndModifySelection(_:)):
-            if !popup.isVisible, !string.contains("\n"), let surface = pane?.surfaceView {
-                surface.scrollLines(selector == #selector(moveUpAndModifySelection(_:)) ? -1 : 1)
+            if !popup.isVisible, !string.contains("\n"), let pane {
+                let up = selector == #selector(moveUpAndModifySelection(_:))
+                // On one page, the page moves a row (output and input together).
+                if pane.documentMode { pane.scrollDocumentRows(up ? 1 : -1); return }
+                pane.surfaceView.scrollLines(up ? -1 : 1)
                 return
             }
             super.doCommand(by: selector)

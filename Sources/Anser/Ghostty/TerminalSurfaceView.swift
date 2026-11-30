@@ -515,6 +515,7 @@ final class TerminalSurfaceView: NSView, NSTextInputClient {
 
     override func scrollWheel(with event: NSEvent) {
         // At a prompt with a long input, output and input scroll as one document (input at the end).
+        if let pane, pane.unifiedScrollActive, pane.documentMode, event.scrollingDeltaY != 0 { pane.scrollDocument(with: event); return }
         if let pane, pane.unifiedScrollActive, event.scrollingDeltaY != 0 {
             let input = pane.editorScroll
             let back = event.scrollingDeltaY > 0

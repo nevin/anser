@@ -49,7 +49,7 @@ enum SelfTest {
             return
         }
         if ProcessInfo.processInfo.environment["ANSER_SELFTEST_ONLY"] == "tallinput" {
-            Task { @MainActor in await inputScrollChecks(pane); finish() }
+            Task { @MainActor in Services.shared.setSingleScrollForTest(false); await inputScrollChecks(pane); finish() }
             return
         }
         if ProcessInfo.processInfo.environment["ANSER_SELFTEST_ONLY"] == "editor" {
@@ -58,6 +58,10 @@ enum SelfTest {
         }
         if ProcessInfo.processInfo.environment["ANSER_SELFTEST_ONLY"] == "cont" {
             Task { @MainActor in await proseAndContinuationChecks(pane); finish() }
+            return
+        }
+        if ProcessInfo.processInfo.environment["ANSER_SELFTEST_ONLY"] == "doc" {
+            Task { @MainActor in await documentChecks(pane); finish() }
             return
         }
         if ProcessInfo.processInfo.environment["ANSER_SELFTEST_ONLY"] == "panefocus" {
@@ -373,6 +377,86 @@ enum SelfTest {
         check("a shell waiting for a closing quote shows it, and Cancel gets the prompt back",
               waiting && label.contains("closing ' quote") && back && pane.waitChipTextForTest.isEmpty,
               "state \(raw) · chip \"\(label)\" · prompt back \(back) · chip after \"\(pane.waitChipTextForTest)\"")
+    }
+
+    /// One page: output and input are one document that scrolls together.
+    @MainActor
+    static func documentChecks(_ pane: PaneView) async {
+        let s = pane.session
+        Services.shared.setInlineInputForTest(true)
+        _ = await wait(15) { s.atPrompt && pane.editorUsable }
+        func settle() async { await sleep(0.3); pane.needsLayout = true; pane.layoutSubtreeIfNeeded() }
+        func wheel(_ dy: Int32) -> NSEvent? {
+            CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: dy, wheel2: 0, wheel3: 0).flatMap { NSEvent(cgEvent: $0) }
+        }
+        func top() -> String { (pane.surfaceView.viewportText() ?? "").split(separator: "\n").first.map(String.init) ?? "" }
+        let bottomEdge = PaneView.statusHeight
+        guard pane.documentMode else { check("one page is on", false, "documentMode off"); return }
+        // Short output: the input right under it, the terminal at rest.
+        pane.run("clear # anser-selftest")
+        _ = await wait(10) { s.atPrompt && s.blocks.last?.command.hasPrefix("clear") == true }
+        pane.run("echo one-page-short # anser-selftest")
+        _ = await wait(10) { s.atPrompt && s.blocks.last?.command.contains("one-page-short") == true }
+        await settle()
+        let size0 = pane.surfaceView.frame.size
+        let shortUnder = pane.bar.frame.minY > PaneView.statusHeight + 60
+        check("one page: with short output the input sits right under it", shortUnder,
+              "input \(Int(pane.bar.frame.minY))-\(Int(pane.bar.frame.maxY)) · terminal \(pane.surfaceView.frame)")
+        // Long output: the input rests on the strip, the output ends right above it.
+        pane.run("seq 1 300 # anser-selftest")
+        _ = await wait(10) { s.atPrompt && s.blocks.last?.command.hasPrefix("seq 1 300") == true }
+        await settle()
+        let size1 = pane.surfaceView.frame.size
+        let restsLow = pane.bar.frame.minY <= PaneView.statusHeight + PaneView.stripHeight + 0.5
+        check("one page: with long output the input rests at the bottom, right under it", restsLow,
+              "input bottom \(Int(pane.bar.frame.minY)) · terminal origin \(Int(pane.surfaceView.frame.minY))")
+        // A huge input: the page ends at its caret, the terminal keeps its size.
+        let text = (1...150).map { "echo page-\($0) # anser-selftest" }.joined(separator: "\n")
+        pane.window?.makeFirstResponder(pane.editor)
+        pane.editor.setCommand(text)
+        await settle(); await settle()
+        let size2 = pane.surfaceView.frame.size
+        let ed = pane.editor, lm = ed.layoutManager!
+        lm.ensureLayout(for: ed.textContainer!)
+        var caret = lm.lineFragmentRect(forGlyphAt: max(0, lm.numberOfGlyphs - 1), effectiveRange: nil)
+        caret.origin.y += ed.textContainerInset.height
+        let caretInPane = pane.convert(caret, from: ed)
+        let visibleTop = pane.bounds.height
+        func f(_ v: NSView) -> String { let r = pane.convert(v.bounds, from: v); return "\(Int(r.minY))-\(Int(r.maxY))" }
+        note("page geometry: bar \(f(pane.bar)) card \(f(pane.card)) scroll \(f(pane.editorScroll)) clip \(pane.editorScroll.contentView.bounds) editor \(ed.frame) raw caret \(caret) len \((ed.string as NSString).length) sel \(ed.selectedRange()) max \(Int(pane.docScrollMax)) rows \(pane.docRows) terminal \(pane.surfaceView.frame)")
+        let caretShown = caretInPane.minY >= bottomEdge - 1 && caretInPane.maxY <= visibleTop + 1
+        check("one page: a huge input ends at its caret, in view", caretShown && pane.docScroll < 1,
+              "caret \(Int(caretInPane.minY))-\(Int(caretInPane.maxY)) of 0-\(Int(visibleTop)) · page scrolled \(Int(pane.docScroll))")
+        check("one page: the terminal never changes size (no redraw by the shell)", size0 == size1 && size1 == size2,
+              "\(size0) · \(size1) · \(size2)")
+        // Scroll back: the input slides down, then the history comes in; forward brings it all back.
+        let barTop0 = pane.bar.frame.maxY, liveTop = top()
+        for _ in 0..<6 { if let e = wheel(40) { pane.surfaceView.scrollWheel(with: e) } }
+        await settle()
+        let slid = pane.docScroll > 200 && pane.docRows == 0
+        for _ in 0..<200 { if let e = wheel(60) { pane.editorScroll.scrollWheel(with: e) } }
+        await settle()
+        _ = await wait(2) { top() != liveTop }
+        let inHistory = pane.docRows > 0 && top() != liveTop && pane.bar.isHidden == false
+        let inputGone = pane.bar.frame.height < 1
+        for _ in 0..<400 { if let e = wheel(-80) { pane.surfaceView.scrollWheel(with: e) } }
+        let afterWheel = pane.docScroll
+        await settle()
+        note("page after scrolling forward: \(Int(afterWheel)) → \(Int(pane.docScroll)) (max \(Int(pane.docScrollMax)), rows \(pane.docRows), active \(pane.unifiedScrollActive))")
+        _ = await wait(2) { top() == liveTop }
+        let back = pane.docScroll < 0.5 && pane.docRows == 0 && top() == liveTop && abs(pane.bar.frame.maxY - barTop0) < 1
+        check("one page: scrolling back slides the input down, then into the history, and back",
+              slid && inHistory && inputGone && back,
+              "slid \(slid) · history \(inHistory) (rows \(pane.docRows)) · input out of view \(inputGone) · back \(back) (scroll \(Int(pane.docScroll)), top \(top()))")
+        // Typing while scrolled up brings the caret back into view.
+        for _ in 0..<6 { if let e = wheel(60) { pane.surfaceView.scrollWheel(with: e) } }
+        await settle()
+        let up = pane.docScroll
+        pane.editor.insertText("x", replacementRange: pane.editor.selectedRange())
+        await settle()
+        check("one page: typing brings the caret back into view", up > 100 && pane.docScroll < 1, "scrolled \(Int(up)) → \(Int(pane.docScroll))")
+        pane.editor.setTextForTests("")
+        await settle()
     }
 
     /// A branch switched outside the tab (another app, another tab) shows without a new prompt.
@@ -1934,7 +2018,7 @@ enum SelfTest {
         Services.shared.setInlineInputForTest(true)
         pane.needsLayout = true
         pane.layoutSubtreeIfNeeded()
-        check("with the setting on, the input line sits right under the output", pane.followTop != nil && pane.bar.frame.minY > pane.footer.frame.maxY,
+        check("with the setting on, the input line sits right under the output", (pane.followTop != nil || pane.documentMode) && pane.bar.frame.minY > pane.footer.frame.maxY,
               "followTop=\(pane.followTop.map { "\(Int($0))" } ?? "bottom") input=\(pane.bar.frame) footer=\(pane.footer.frame)")
         check("the status row stays at the bottom while the input line follows the output",
               pane.footer.frame.minY == 0 && !pane.footer.isHidden && pane.cwdChip.superview === pane.footer && pane.helpButton.superview === pane.footer)
@@ -2949,7 +3033,8 @@ enum SelfTest {
         check("a missing command's error is printed", errRow != nil, errLines.suffix(4).joined(separator: " ⏎ "))
         if errRow != nil, let outputBottom = pane.outputBottomForTest {
             // Floating under the output: its top is below the last output line. At the bottom: the terminal ends above it.
-            let clear = pane.followTop != nil ? pane.inputTextTopForTest <= outputBottom + 1 : pane.surfaceView.frame.minY >= pane.barTopForTest - 0.5
+            // On one page the terminal runs behind the input: what counts is that the input's text starts below the output.
+            let clear = pane.followTop != nil || pane.documentMode ? pane.inputTextTopForTest <= outputBottom + 1 : pane.surfaceView.frame.minY >= pane.barTopForTest - 0.5
             check("the input area doesn't cover the error", clear,
                   "bar top \(Int(pane.barTopForTest)) · text top \(Int(pane.inputTextTopForTest)) · output bottom \(Int(outputBottom)) · terminal bottom \(Int(pane.surfaceView.frame.minY))")
         }
@@ -3604,6 +3689,10 @@ enum SelfTest {
 
         // Shell clear with scrollback preserved. The live cursor moves to the top.
         // (Config reloads earlier in the test can reset the override.)
+        // These checks cover the layout with the one-page setting off (the input as a panel over
+        // the terminal); `documentChecks` covers the one-page layout.
+        Services.shared.setSingleScrollForTest(false)
+        pane.needsLayout = true
         Services.shared.setInlineInputForTest(true)
         pane.run("echo anser-scrollback-$((6*7)) # anser-selftest")
         _ = await wait(10) { s.atPrompt && s.blocks.last?.command.contains("anser-scrollback") == true }
@@ -3727,6 +3816,9 @@ enum SelfTest {
         await runningScriptChecks(pane)
         check("a long command from history doesn't cover the output", tallClear && tallBack,
               "terminal bottom \(Int(tallTerm)) · input top \(Int(tallBar)) · \(tallInfo) · back=\(tallBack)")
+        Services.shared.setSingleScrollForTest(true)
+        pane.needsLayout = true
+        await documentChecks(pane)
         // Back to the default: the input line follows the output.
         Services.shared.setInlineInputForTest(true)
         pane.needsLayout = true

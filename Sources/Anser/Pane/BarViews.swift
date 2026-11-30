@@ -364,6 +364,7 @@ final class InputScrollView: NSScrollView {
     var atEnd: Bool { contentView.bounds.maxY >= (documentView?.frame.height ?? 0) - 0.5 }
 
     override func scrollWheel(with event: NSEvent) {
+        if let pane, pane.unifiedScrollActive, pane.documentMode { pane.scrollDocument(with: event); return }
         if let pane, pane.unifiedScrollActive {
             let back = event.scrollingDeltaY > 0
             // Back past the input's first line: into the terminal's history.
@@ -376,4 +377,15 @@ final class InputScrollView: NSScrollView {
 
     /// The terminal hands over a wheel event that belongs to the input.
     func scrollInput(with event: NSEvent) { super.scrollWheel(with: event) }
+}
+
+/// The input's clip view. On one page the input shows all its text and the page scrolls, so
+/// the input itself never scrolls (NSTextView would otherwise scroll it to the caret).
+final class InputClipView: NSClipView {
+    weak var pane: PaneView?
+    override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
+        var r = super.constrainBoundsRect(proposedBounds)
+        if let pane, pane.documentMode, !pane.showRunning { r.origin.y = 0 }
+        return r
+    }
 }
