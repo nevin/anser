@@ -844,8 +844,22 @@ final class PaneView: NSView, ShellSessionDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
             guard let self else { return }
             self.followCheckScheduled = false
-            if self.computeFollowTop() != self.followTop { self.needsLayout = true }
+            if self.followCheckDiffers() { self.needsLayout = true }
         }
+    }
+
+    /// Whether the input is out of place: in one-page mode, the cursor's row moved since the
+    /// last layout (the input goes right under it); otherwise the follow position changed.
+    private func followCheckDiffers() -> Bool {
+        if documentMode {
+            guard docRows == 0, viewportAtBottom, let surface = surfaceView.surface else { return false }
+            var x = 0.0, y = 0.0, cw = 0.0, ch = 0.0
+            ghostty_surface_ime_point(surface, &x, &y, &cw, &ch)
+            let cellH = ch > 0 ? CGFloat(ch) : rowHeightPoints
+            let now = surfaceView.frame.height - CGFloat(y) + cellH
+            return docCursorTop.map { abs($0 - now) > 0.5 } ?? true
+        }
+        return computeFollowTop() != followTop
     }
 
     /// The terminal re-wraps its text a moment after a resize: redraw the command
@@ -876,7 +890,7 @@ final class PaneView: NSView, ShellSessionDelegate {
     private func followTick() {
         let slow = (followTimer?.timeInterval ?? 0) >= 1
         guard sessionIsVisible else { if !slow { setFollowTimer(true, interval: 1) }; return }
-        if computeFollowTop() != followTop {
+        if followCheckDiffers() {
             needsLayout = true
             if slow { setFollowTimer(true) }
             return
@@ -1364,7 +1378,9 @@ final class PaneView: NSView, ShellSessionDelegate {
             Diagnostics.shared.log(String(format: "command end: %@ exit=%d %.2fs", HistoryStore.programName(b.command) ?? "?", b.exitCode ?? 0, b.duration ?? 0))
         }
         blocksOverlay.setNeedsRefresh()
-        setFollowTimer(false)
+        // On one page the input sits under the cursor's row, and the prompt (or late output) can
+        // draw after this event: keep checking, often at first and then once a second.
+        setFollowTimer(documentMode)
         nextPlaceholder()
         scheduleFollowCheck()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.scheduleFollowCheck() }

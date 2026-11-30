@@ -402,6 +402,31 @@ enum SelfTest {
         let shortUnder = pane.bar.frame.minY > PaneView.statusHeight + 60
         check("one page: with short output the input sits right under it", shortUnder,
               "input \(Int(pane.bar.frame.minY))-\(Int(pane.bar.frame.maxY)) · terminal \(pane.surfaceView.frame)")
+        // Output that arrives after the prompt (a background job) moves the input down on its own,
+        // without another command or a forced layout.
+        pane.run("sh -c 'sleep 0.8; printf \"late-1\\nlate-2\\nlate-3\\nlate-4\\nlate-5\\n\"' & # anser-selftest")
+        _ = await wait(10) { s.atPrompt && s.blocks.last?.command.contains("late-1") == true }
+        _ = await wait(5) { (pane.surfaceView.viewportText() ?? "").contains("late-5") }
+        await sleep(2.5)
+        var lateGap: CGFloat = 0
+        if let surface = pane.surfaceView.surface {
+            var x = 0.0, y = 0.0, cw = 0.0, ch = 0.0
+            ghostty_surface_ime_point(surface, &x, &y, &cw, &ch)
+            let cursorBottom = pane.surfaceView.frame.minY + pane.surfaceView.frame.height - CGFloat(y)
+            // The input's first text line sits on the cursor's row (a hidden prompt) or below it,
+            // never over the output's last line.
+            let ed = pane.editor
+            let cardTop = pane.convert(ed.bounds, from: ed).maxY - ed.textContainerInset.height
+            lateGap = cursorBottom + CGFloat(ch) - cardTop
+            note("late output: cursor bottom \(cursorBottom) · card top \(cardTop) · bar \(pane.bar.frame) · terminal \(pane.surfaceView.frame) · cached \(pane.docCursorTop.map { "\($0)" } ?? "nil") rows \(pane.docRows) atBottom \(pane.viewportAtBottom)")
+        }
+        check("one page: late output moves the input below it by itself", lateGap > -1,
+              "input top is \(Int(-lateGap))pt above the cursor row's bottom")
+        pane.run("clear # anser-selftest")
+        _ = await wait(10) { s.atPrompt && s.blocks.last?.command.hasPrefix("clear") == true }
+        pane.run("echo one-page-short # anser-selftest")
+        _ = await wait(10) { s.atPrompt && s.blocks.last?.command.contains("one-page-short") == true }
+        await settle()
         // Long output: the input rests on the strip, the output ends right above it.
         pane.run("seq 1 300 # anser-selftest")
         _ = await wait(10) { s.atPrompt && s.blocks.last?.command.hasPrefix("seq 1 300") == true }
