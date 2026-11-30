@@ -130,6 +130,17 @@ _anser_line_finish() {
 # the end every time) and put their prompt and cursor back after _anser_prompt. So
 # look again when the line editor starts, after every other line-init hook.
 _anser_line_init() {
+    # Asking for another line of an unfinished command (open quote, heredoc, if…): tell Anser what it waits for.
+    # %_ also lists the hook code running right now (zsh's own dispatcher), after the real state:
+    # that tail is recorded at an ordinary prompt, where it's all there is, and cut off.
+    local _anser_st=${(%):-%_}
+    if [[ $CONTEXT == cont ]]; then
+        [[ -n $_anser_st_base ]] && _anser_st=${_anser_st%" $_anser_st_base"}
+        [[ $_anser_st == "$_anser_st_base" ]] && _anser_st=""
+        _anser_send "cont"$'\t'"${_anser_st:-more}"
+    else
+        _anser_st_base=$_anser_st
+    fi
     [[ $_anser_prompt_mode == hidden ]] || return 0
     if [[ $PS1 != *$'\e[?25l'* ]]; then
         [[ $PS1 != "$_anser_transient_ps1" ]] && { _anser_user_ps1=$PS1; _anser_user_rps1=$RPS1 }

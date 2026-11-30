@@ -56,6 +56,10 @@ enum SelfTest {
             Task { @MainActor in await fileEditorChecks(pane); finish() }
             return
         }
+        if ProcessInfo.processInfo.environment["ANSER_SELFTEST_ONLY"] == "cont" {
+            Task { @MainActor in await proseAndContinuationChecks(pane); finish() }
+            return
+        }
         if ProcessInfo.processInfo.environment["ANSER_SELFTEST_ONLY"] == "panefocus" {
             Task { @MainActor in await emptyAreaFocusChecks(pane, wc); finish() }
             return
@@ -323,6 +327,36 @@ enum SelfTest {
               idle && typing && cleared && failed && !pane.stripVisible && onStatusRow(),
               "idle \(idle) typing \(typing) cleared \(cleared) failed \(failed) after \(pane.stripVisible) input \(pane.bar.frame) strip \(pane.strip.frame) footer \(pane.footer.frame)")
         Services.shared.setInlineInputForTest(true)
+    }
+
+    /// Text that reads like a letter asks before running; a shell left waiting for a closing quote says so, and Cancel gets the prompt back.
+    @MainActor
+    static func proseAndContinuationChecks(_ pane: PaneView) async {
+        let s = pane.session
+        _ = await wait(15) { s.atPrompt && pane.editorUsable }
+        let before = s.blocks.count
+        let letter = "Hi Sam,\nThanks for the survey. We've read it and we'd like to talk about the roof first.\nKind regards, anser-selftest"
+        pane.submitFromEditor(letter)
+        let asked = await wait(2) { pane.lastConfirmation?.messageText == "This looks like text, not a command" }
+        if let a = pane.lastConfirmation, let w = pane.window { w.endSheet(a.window, returnCode: .alertFirstButtonReturn) }
+        let kept = await wait(2) { pane.lastConfirmation == nil && pane.editor.string == letter }
+        await sleep(0.5)
+        let ran = s.blocks.contains { $0.command.contains("We've read it") } || (s.running?.command.contains("We've read it") ?? false)
+        check("text that reads like a letter asks before running, and Keep Editing puts it back", asked && kept && !ran,
+              "asked \(asked) · back in the input \(kept) · ran \(ran) · blocks \(before)→\(s.blocks.count) (last: \(s.blocks.last?.command.prefix(40) ?? ""))")
+        pane.editor.setTextForTests("")
+        // A command left with an open quote: the shell waits for more, Anser says so, the chip cancels it.
+        pane.run("echo 'anser-selftest-open-quote")
+        let waiting = await wait(5) { s.waitingForMore != nil }
+        let raw = s.waitingForMore ?? "nil"
+        pane.refreshBar()
+        let label = pane.waitChip.isHidden ? "" : pane.waitChipTextForTest
+        pane.waitChip.onClick?()
+        let back = await wait(5) { s.atPrompt && s.waitingForMore == nil }
+        pane.refreshBar()
+        check("a shell waiting for a closing quote shows it, and Cancel gets the prompt back",
+              waiting && label.contains("closing ' quote") && back && pane.waitChipTextForTest.isEmpty,
+              "state \(raw) · chip \"\(label)\" · prompt back \(back) · chip after \"\(pane.waitChipTextForTest)\"")
     }
 
     /// A branch switched outside the tab (another app, another tab) shows without a new prompt.
@@ -3485,6 +3519,7 @@ enum SelfTest {
         await themeOverrideChecks(wc)
         await commandGapChecks(pane)
         await branchWatchChecks(pane, tmp: tmp)
+        await proseAndContinuationChecks(pane)
         await closeBusyTabsCheck(pane, wc, tmp: tmp)
         await runtimeChecks(pane, wc, tmp: tmp)
         await stopChecks(pane)

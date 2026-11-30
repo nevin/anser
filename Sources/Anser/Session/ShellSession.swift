@@ -97,6 +97,8 @@ final class ShellSession {
     /// Finished commands in this shell, oldest first.
     private(set) var blocks: [Block] = []
     private(set) var gitBranch: String?
+    /// The shell is waiting for more lines (an unclosed quote, a heredoc…): its parser state, nil otherwise.
+    private(set) var waitingForMore: String?
     private(set) var gitDirty = false
     /// Number of changed (including untracked) files in the repo.
     private(set) var gitChangeCount = 0
@@ -357,8 +359,13 @@ final class ShellSession {
         case let .functions(names):
             env.functions = Set(names)
 
+        case let .continuation(state):
+            waitingForMore = state
+            delegate?.sessionDidUpdateInfo(self)
+
         case let .prompt(exitCode, newCwd):
             integrated = true
+            waitingForMore = nil
             leaveRemote()
             if !newCwd.isEmpty, newCwd != cwd { cwd = newCwd }
             lastExit = exitCode
@@ -381,6 +388,7 @@ final class ShellSession {
             delegate?.sessionDidShowPrompt(self)
 
         case let .preexec(ran, newCwd):
+            waitingForMore = nil
             // History keeps `{{secret:name}}`, not the code that fetched it.
             let command = historyAliases.removeValue(forKey: ran) ?? historyAliases.removeValue(forKey: ran.trimmingCharacters(in: .whitespacesAndNewlines)) ?? ran
             if !newCwd.isEmpty { cwd = newCwd }

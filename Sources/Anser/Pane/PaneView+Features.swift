@@ -62,6 +62,7 @@ extension PaneView {
     /// For tests: where the input area's top edge is.
     var barTopForTest: CGFloat { bar.frame.maxY }
     var inputBottomForTest: CGFloat { bar.frame.minY }
+    var waitChipTextForTest: String { waitChip.text }
     var footerTopForTest: CGFloat { footer.frame.maxY }
 
     /// For tests: the bottom edge of the last output line (the top of the cursor's row), in pane coordinates.
@@ -214,6 +215,30 @@ extension PaneView {
             if let wc = self.windowController, wc.isBroadcasting(self) {
                 for p in wc.panes(inSameTabAs: self) where p !== self && p.session.atPrompt { p.run(command) }
             }
+        }
+        // Text that reads like an email or a note, not commands: ask before the shell chews on it.
+        if Services.shared.config.editor.lint, !confirmedProse,
+           ProseCheck.looksLikeProse(command, isKnown: { [editor] in editor.isKnownCommand($0) }), let w = window {
+            let a = NSAlert()
+            a.alertStyle = .warning
+            a.messageText = "This looks like text, not a command"
+            a.informativeText = "The shell would try to run it as commands: its words would run as programs, and an apostrophe can leave the shell waiting for a closing quote.\n\n" + String(command.prefix(300)) + (command.count > 300 ? "…" : "")
+            a.addButton(withTitle: "Keep Editing")
+            a.addButton(withTitle: "Run Anyway")
+            lastConfirmation = a
+            a.beginSheetModal(for: w) { [weak self] r in
+                guard let self else { return }
+                self.lastConfirmation = nil
+                if r == .alertSecondButtonReturn {
+                    self.confirmedProse = true
+                    self.submitFromEditor(command)
+                    self.confirmedProse = false
+                } else {
+                    self.editor.setCommand(command)
+                    self.focus()
+                }
+            }
+            return
         }
         // Commands that can destroy a lot ask first, whatever the profile.
         if Services.shared.config.editor.lint, !confirmedDanger,

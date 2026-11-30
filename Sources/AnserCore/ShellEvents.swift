@@ -19,6 +19,8 @@ public enum ShellEvent: Equatable, Sendable {
     case context(CloudContext.Vars)
     /// Features this shell's hooks support ("load": ESC [9990~ loads a file Anser wrote).
     case capabilities([String])
+    /// The shell wants more lines before it can run what it has (zsh's parser state, e.g. "quote").
+    case continuation(String)
 
     public static func parse(_ line: String) -> ShellEvent? {
         let fields = line.split(separator: "\t", omittingEmptySubsequences: false).map { unescape(String($0)) }
@@ -35,6 +37,7 @@ public enum ShellEvent: Equatable, Sendable {
             func v(_ i: Int) -> String? { f(i).isEmpty ? nil : f(i) }
             return .context(CloudContext.Vars(awsProfile: v(1), kubeconfig: v(2), dockerContext: v(3), gcloudProject: v(4), virtualEnv: v(5)))
         case "caps": return .capabilities(fields.dropFirst().filter { !$0.isEmpty })
+        case "cont": return .continuation(f(1).isEmpty ? "more" : f(1))
         default: return nil
         }
     }

@@ -145,6 +145,10 @@ if [[ -n "$ANSER_FIFO" && -p "$ANSER_FIFO" ]] && exec 249<>"$ANSER_FIFO"; then
 
     precmd_functions=(_anser_precmd "${precmd_functions[@]}" _anser_gap)
     preexec_functions+=(_anser_preexec)
+    # Asking for another line of an unfinished command (open quote, heredoc…): tell Anser.
+    # bash has no hook there, so the continuation prompt reports it as it's drawn.
+    _anser_cont() { _anser_send "cont"; }
+    [[ ${PS2-} == *_anser_cont* ]] || PS2='$(_anser_cont)'"${PS2-> }"
 fi
 
 # Anser's self-test: keep its commands out of the user's real shell history.

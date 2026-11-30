@@ -1671,6 +1671,8 @@ final class PaneView: NSView, ShellSessionDelegate {
     var lastOpenAction = ""
     private(set) var ignoredCwdReports = 0
     var confirmedDanger = false
+    /// "Run Anyway" was chosen for text that looks like prose.
+    var confirmedProse = false
     private var lastAnnouncedIssue: String?
     /// The open "Run this?" question (for tests).
     var lastConfirmation: NSAlert?

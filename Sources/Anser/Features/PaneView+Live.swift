@@ -20,6 +20,8 @@ extension PaneView {
     func setUpLiveChips() {
         waitChip.onClick = { [weak self] in
             guard let self else { return }
+            // The shell is waiting for the rest of a command: cancel it (⌃C) and get the prompt back.
+            if self.session.waitingForMore != nil { self.sendControl("c"); return }
             self.window?.makeFirstResponder(self.surfaceView)
             self.flash("Type your answer in the terminal")
         }
@@ -33,10 +35,32 @@ extension PaneView {
         }
     }
 
+    /// "quote" → "shell is waiting for a closing ' quote" (zsh's parser state; the innermost is last).
+    static func continuationLabel(_ state: String) -> String {
+        switch state.split(separator: " ").last.map(String.init) ?? state {
+        case "quote": return "Shell is waiting for a closing ' quote"
+        case "dquote": return "Shell is waiting for a closing \" quote"
+        case "bquote": return "Shell is waiting for a closing ` quote"
+        case "cmdsubst", "subsh", "mathsubst": return "Shell is waiting for a closing )"
+        case "heredoc", "heredocd": return "Shell is waiting for the end of a heredoc"
+        case "if", "then", "else", "elif": return "Shell is waiting for fi"
+        case "for", "while", "until", "foreach", "select", "repeat": return "Shell is waiting for done"
+        case "case": return "Shell is waiting for esac"
+        case "cursh", "brace": return "Shell is waiting for a closing }"
+        case "pipe", "cmdand", "cmdor": return "Shell is waiting for the next command"
+        default: return "Shell is waiting for more input"
+        }
+    }
+
     func refreshLiveChips() {
         let t = theme
         let dim = t.foreground.withAlphaComponent(0.55)
-        if let w = waitState {
+        if let state = session.waitingForMore, !session.isRemote {
+            waitChip.filled = NSColor.systemOrange
+            waitChip.set(symbol: "xmark.circle.fill", text: Self.continuationLabel(state) + " · Cancel",
+                         color: .systemOrange,
+                         tooltip: "The command you ran isn't finished as far as the shell can tell, so it's waiting for more lines instead of running it. Click to cancel it (⌃C) and get the prompt back.")
+        } else if let w = waitState {
             waitChip.filled = NSColor.systemOrange
             let label: String
             switch w.kind {
