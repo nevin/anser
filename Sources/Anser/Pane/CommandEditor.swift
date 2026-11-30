@@ -16,6 +16,7 @@ final class CommandEditor: NSTextView {
     /// Tests answer AI completions here instead of Ollama.
     static var aiTransportForTests: AIHelp.Transport?
     /// For tests: type text and refresh the ghost.
+    var popupShowingForTest: Bool { popup.isVisible }
     func setTextForTests(_ t: String) { string = t; setSelectedRange(NSRange(location: (t as NSString).length, length: 0)); updateGhost() }
 
     let popup = CompletionPopup()

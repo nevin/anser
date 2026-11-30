@@ -299,7 +299,7 @@ enum SelfTest {
         window.makeKeyAndOrderFront(nil)
         wc.close(other)
 
-        // By default the input rests on the status row; the strip between them shows only
+        // With the setting off the input rests on the status row; the strip between them shows only
         // when it has something (a hint while typing, Edit & retry after a failure).
         Services.shared.setInlineInputForTest(false)
         func settle() async { await sleep(0.4); pane.needsLayout = true; pane.layoutSubtreeIfNeeded() }
@@ -1878,7 +1878,8 @@ enum SelfTest {
               timedBlock.flatMap { pane.blocksOverlay.timeLabel($0) }?.range(of: #"^\d\d:\d\d:\d\d$"#, options: .regularExpression) != nil,
               timedBlock.flatMap { pane.blocksOverlay.timeLabel($0) } ?? "no block")
         check("no duplicate prompt waiting in the terminal", lastLine.contains("line3"), String(lastLine))
-        // "Input line follows the output" is off by default; the checks below that rely on it turn it on.
+        // "Input line follows the output" is on by default (no empty gap under short output).
+        check("by default the input line follows the output", AnserConfig().inlineInput)
         Services.shared.setInlineInputForTest(true)
         pane.needsLayout = true
         pane.layoutSubtreeIfNeeded()
@@ -1890,7 +1891,7 @@ enum SelfTest {
         Services.shared.setInlineInputForTest(false)
         pane.needsLayout = true
         pane.layoutSubtreeIfNeeded()
-        check("by default (setting off), the input line stays at the bottom",
+        check("with the setting off, the input line stays at the bottom",
               pane.followTop == nil && pane.bar.frame.minY == pane.footer.frame.maxY && pane.surfaceView.frame.minY >= pane.barTopForTest - 0.5)
         Services.shared.setInlineInputForTest(true)
         pane.needsLayout = true
@@ -3614,13 +3615,20 @@ enum SelfTest {
         pane.layoutSubtreeIfNeeded()
         let glyphX = pane.inputPromptXForTest, col0 = pane.surfaceView.frame.minX + BlocksOverlayView.paddingX()
         check("the input's ❯ lines up with the ❯ rows in the output", abs(glyphX - col0) < 1, "❯ at \(glyphX), column 0 at \(col0)")
-        // Shift+↑/↓ at the prompt scrolls the terminal a line at a time.
+        // Shift+↑/↓ at the prompt scrolls the terminal a line at a time (with more output than fits, so there's somewhere to go).
+        pane.run("seq 1 200 # anser-selftest")
+        _ = await wait(10) { s.atPrompt && s.blocks.last?.command.hasPrefix("seq 1 200") == true }
+        await sleep(0.5)
         pane.editor.string = ""
+        let topBefore = (pane.surfaceView.viewportText() ?? "").split(separator: "\n").first.map(String.init) ?? ""
+        let popupOpen = pane.editor.popupShowingForTest
         for _ in 0..<3 { pane.editor.doCommand(by: #selector(NSResponder.moveUpAndModifySelection(_:))) }
+        await sleep(0.5)
+        let topAfter = (pane.surfaceView.viewportText() ?? "").split(separator: "\n").first.map(String.init) ?? ""
         ok = await wait(3) { !pane.viewportAtBottom }
         for _ in 0..<3 { pane.editor.doCommand(by: #selector(NSResponder.moveDownAndModifySelection(_:))) }
         let backDown = await wait(3) { pane.viewportAtBottom }
-        check("Shift+↑/↓ at the prompt scrolls the terminal by lines", ok && backDown, "up=\(ok) down=\(backDown)")
+        check("Shift+↑/↓ at the prompt scrolls the terminal by lines", ok && backDown, "up=\(ok) down=\(backDown) · popup \(popupOpen) · top row \(topBefore) → \(topAfter) · key \(pane.window?.isKeyWindow ?? false) visible \(pane.window?.occlusionState.contains(.visible) ?? false)")
         // A long command recalled from history, with the screen full: the terminal gets
         // shorter so the input never covers the last rows of output.
         pane.run("seq 1 120 # anser-selftest")
