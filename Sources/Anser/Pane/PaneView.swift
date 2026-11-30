@@ -211,14 +211,14 @@ final class PaneView: NSView, ShellSessionDelegate {
     static let stripHeight: CGFloat = 24
     /// Space between the line at the top of the input area and the editor box.
     static let cardMargin: CGFloat = 12
-    /// The input grows to show all of a long command or paste, up to the pane's height
-    /// less a few rows of output; past that it scrolls.
+    /// The input grows to show all of a long command or paste, up to two thirds of the
+    /// pane (the rest keeps the output in view); past that it scrolls, caret at the end.
+    static let inputShare: CGFloat = 2.0 / 3.0
     var maxEditorLines: Int {
         let headerH = showsHeader ? Self.headerHeight : 0
-        let keepOutput: CGFloat = 4 * 17 + 10
-        let room = bounds.height - headerH - Self.statusHeight - Self.cardMargin - 8
-            - editor.textContainerInset.height * 2 - keepOutput
-        return max(editorExpanded ? 24 : 8, Int(room / max(editor.lineHeight, 1)))
+        let room = (bounds.height - headerH) * Self.inputShare - Self.cardMargin - 8
+            - editor.textContainerInset.height * 2
+        return max(3, Int(room / max(editor.lineHeight, 1)))
     }
 
     var theme: Theme { GhosttyRuntime.shared.theme }
@@ -444,7 +444,7 @@ final class PaneView: NSView, ShellSessionDelegate {
 
     private var editorTextHeight: CGFloat {
         var lines = showRunning ? 1 : min(editor.lineCount, maxEditorLines)
-        if editorExpanded, !showRunning { lines = max(lines, expandedLines) }
+        if editorExpanded, !showRunning { lines = min(max(lines, expandedLines), maxEditorLines) }
         return CGFloat(lines) * editor.lineHeight + editor.textContainerInset.height * 2
     }
 
@@ -582,9 +582,12 @@ final class PaneView: NSView, ShellSessionDelegate {
         let ex = gutter.frame.maxX
 
         // The command gets the whole line: commands can be long.
+        let resized = editorScroll.frame.height != textH
         editorScroll.frame = NSRect(x: ex, y: 4, width: max(10, card.bounds.width - ex - 8), height: textH)
         editor.frame.size.width = editorScroll.contentSize.width
         editor.minSize = NSSize(width: 0, height: textH)
+        // When the input grows or shrinks, the caret stays in view (at the end after a paste or recall).
+        if resized { editor.scrollRangeToVisible(editor.selectedRange()) }
         gutter.needsDisplay = true
 
         // Running state, inside the card.

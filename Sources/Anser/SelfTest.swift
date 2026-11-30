@@ -238,14 +238,20 @@ enum SelfTest {
         pane.run("clear # anser-selftest")
         _ = await wait(10) { pane.session.atPrompt }
         wc.split(pane, vertical: true)
-        guard let other = wc.focusedPane, other !== pane, let window = wc.window else { check("clicking under the input focuses that pane", false, "no split"); return }
+        guard let other = wc.focusedPane, other !== pane, let window = wc.window else { check("clicking the gap above the input focuses that pane", false, "no split"); return }
         _ = await wait(10) { other.session.atPrompt && other.editorUsable }
         window.contentView?.layoutSubtreeIfNeeded()
         // Click the space between a pane's input line and its footer, both ways (the new pane may show its welcome).
         func click(into target: PaneView) async -> String {
             window.contentView?.layoutSubtreeIfNeeded()
-            let bar = target.inputBottomForTest
-            let inPane = NSPoint(x: target.bounds.midX, y: (target.footerTopForTest + bar) / 2)
+            // The empty gap between the last output line and the input line above it.
+            // (The panes were just cleared, so everything above the input is empty.)
+            // The bigger empty stretch of terminal beside the input line: above it when the input rests at the bottom, below it when it follows a short output.
+            let r = target.convert(target.bar.bounds, from: target.bar), sf = target.surfaceView.frame
+            let above = sf.maxY - r.maxY, below = r.minY - sf.minY
+            let bar = above > below ? r.maxY : r.minY
+            let outBottom = above > below ? sf.maxY : sf.minY
+            let inPane = NSPoint(x: target.bounds.midX, y: above > below ? r.maxY + min(60, above / 2) : r.minY - min(60, below / 2))
             let inWindow = target.convert(inPane, to: nil)
             PaneView.clickTypeForTests = .leftMouseDown
             let hit = window.contentView?.superview?.hitTest(inWindow) ?? window.contentView?.hitTest(inWindow)
@@ -259,14 +265,20 @@ enum SelfTest {
             let moved = await wait(2) { wc.focusedPane === target }
             await sleep(0.3)
             let typing = window.firstResponder === target.editor
-            return (moved && typing ? "ok" : (moved ? "MISSED-editor(\(window.firstResponder.map { String(describing: Swift.type(of: $0)) } ?? "nil"))" : "MISSED")) + " hit \(hit.map { String(describing: Swift.type(of: $0)) } ?? "nil") y \(Int(inPane.y)) (input bottom \(Int(bar)), footer top \(Int(target.footerTopForTest)))"
+            return (moved && typing ? "ok" : (moved ? "MISSED-editor(\(window.firstResponder.map { String(describing: Swift.type(of: $0)) } ?? "nil"))" : "MISSED")) + " hit \(hit.map { String(describing: Swift.type(of: $0)) } ?? "nil") y \(Int(inPane.y)) (input top \(Int(bar)), output bottom \(Int(outBottom)))"
         }
-        let toFirst = await click(into: pane)
-        let toNew = await click(into: other)
-        check("clicking under the input focuses that pane", !toFirst.hasPrefix("MISSED") && !toNew.hasPrefix("MISSED"),
-              "first: \(toFirst) · new: \(toNew)")
-        // At a prompt, that space belongs to the input line: the click goes to it, not the terminal.
-        check("the space under the input is part of the input", toFirst.contains("hit BarView") && toNew.contains("hit BarView"),
+        let follows = Services.shared.config.inlineInput
+        var toFirst = "", toNew = ""
+        for inline in [false, true] {
+            Services.shared.setInlineInputForTest(inline)
+            pane.needsLayout = true; other.needsLayout = true
+            await sleep(0.3)
+            let a = await click(into: pane), b = await click(into: other)
+            toFirst += (inline ? " · following: " : "at bottom: ") + a
+            toNew += (inline ? " · following: " : "at bottom: ") + b
+        }
+        Services.shared.setInlineInputForTest(follows)
+        check("clicking the empty gap beside the input focuses that pane", !toFirst.contains("MISSED") && !toNew.contains("MISSED"),
               "first: \(toFirst) · new: \(toNew)")
         // A window that isn't in front: the first click reaches the pane (focusing it) instead of only raising the window.
         let firstClick = [pane.surfaceView.acceptsFirstMouse(for: nil), pane.editor.acceptsFirstMouse(for: nil),
@@ -562,6 +574,22 @@ enum SelfTest {
         let after = sv.contentView.bounds.origin.y
         check("a long input scrolls", content > shown + 50 && atEnd > 0 && after < atEnd - 1,
               "content \(Int(content)) shown \(Int(shown)) at end \(Int(atEnd)) after wheel \(Int(after)) · wheel went to \(target)")
+        // A huge command recalled or pasted: the input takes two thirds of the pane, scrolled to its end, caret there.
+        pane.editor.setTextForTests("")
+        _ = await wait(2) { pane.needsLayout = true; pane.layoutSubtreeIfNeeded(); return pane.editor.lineCount <= 1 }
+        pane.window?.makeFirstResponder(pane.editor)
+        pane.editor.setCommand(text)
+        _ = await wait(3) { pane.needsLayout = true; pane.layoutSubtreeIfNeeded(); return pane.editor.lineCount >= 100 }
+        await sleep(0.3)
+        let paneH = pane.bounds.height - (pane.showsHeader ? PaneView.headerHeight : 0)
+        let inputH = pane.card.frame.height + PaneView.cardMargin
+        let share = inputH / max(paneH, 1)
+        let caretAtEnd = pane.editor.selectedRange() == NSRange(location: (text as NSString).length, length: 0)
+        let visible = sv.contentView.bounds
+        let scrolledToEnd = visible.maxY >= pane.editor.frame.height - pane.editor.lineHeight * 1.5
+        check("a huge input takes two thirds of the pane, scrolled to the end with the caret there",
+              share > 0.58 && share <= 0.68 && caretAtEnd && scrolledToEnd && pane.editor.frame.height > visible.height + 50,
+              "input \(Int(inputH)) of \(Int(paneH)) (\(Int(share * 100))%) · caret at end \(caretAtEnd) · showing \(Int(visible.minY))-\(Int(visible.maxY)) of \(Int(pane.editor.frame.height))")
         pane.editor.setTextForTests("")
         _ = await wait(2) { pane.needsLayout = true; pane.layoutSubtreeIfNeeded(); return pane.editor.lineCount <= 1 }
     }

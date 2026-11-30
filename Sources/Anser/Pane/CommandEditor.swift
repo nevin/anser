@@ -179,6 +179,8 @@ final class CommandEditor: NSTextView {
             if ownGroup { um?.endUndoGrouping(); um?.groupsByEvent = true }
         }
         setSelectedRange(NSRange(location: min(caret, (text as NSString).length), length: length))
+        // A long recalled or generated command opens scrolled to its caret (its end, usually).
+        scrollRangeToVisible(selectedRange())
     }
 
     func clear() {
