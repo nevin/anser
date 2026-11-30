@@ -92,6 +92,22 @@ enum SelfTest {
                 }
                 // Optional text in the input, e.g. a long command, to see how it looks.
                 if let t = shotEnv["ANSER_SHOT_INPUT"], !t.isEmpty { pane.editor.setTextForTests(t.replacingOccurrences(of: "\\n", with: "\n")) }
+                // Optional: scroll the input up by this many wheel steps (real events), like a trackpad.
+                if let n = Int(shotEnv["ANSER_SHOT_INPUT_SCROLL"] ?? ""), n > 0 {
+                    pane.window?.makeFirstResponder(pane.editor)
+                    pane.needsLayout = true; pane.layoutSubtreeIfNeeded()
+                    pane.editor.scrollRangeToVisible(pane.editor.selectedRange())
+                    await sleep(0.4)
+                    let sv = pane.editorScroll
+                    for _ in 0..<n {
+                        if let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 40, wheel2: 0, wheel3: 0),
+                           let ev = NSEvent(cgEvent: cg) { pane.editor.scrollWheel(with: ev) }
+                        await sleep(0.03)
+                    }
+                    note("input scrolled to \(Int(sv.contentView.bounds.minY)) of \(Int(pane.editor.frame.height))")
+                    func f(_ v: NSView) -> String { let r = pane.convert(v.bounds, from: v); return "\(Int(r.minY))-\(Int(r.maxY))" }
+                    note("geometry: card \(f(pane.card)) scroll \(f(sv)) clip \(f(sv.contentView)) insets \(sv.contentInsets) auto \(sv.automaticallyAdjustsContentInsets) gutter \(f(pane.gutterForTest)) bar \(f(pane.bar)) strip \(pane.bar.subviews.map { "\(Swift.type(of: $0)):\(f($0))" }.joined(separator: " "))")
+                }
                 // Optional menu items to choose, by title, e.g. "Sidebar|Saved Panel|Settings…".
                 for title in (shotEnv["ANSER_SHOT_MENU"] ?? "").split(separator: "|").map(String.init) {
                     func find(_ m: NSMenu) -> (NSMenu, Int)? {
@@ -621,8 +637,13 @@ enum SelfTest {
         let caretAtEnd = pane.editor.selectedRange() == NSRange(location: (text as NSString).length, length: 0)
         let visible = sv.contentView.bounds
         let scrolledToEnd = visible.maxY >= pane.editor.frame.height - pane.editor.lineHeight * 1.5
-        check("a huge input takes two thirds of the pane, scrolled to the end with the caret there",
-              share > 0.58 && share <= 0.68 && caretAtEnd && scrolledToEnd && pane.editor.frame.height > visible.height + 50,
+        // No empty band under it: a long input that scrolls reaches down to the status strip (or the status row).
+        let restsLow = pane.bar.frame.minY <= PaneView.statusHeight + PaneView.stripHeight + 0.5
+        check("a long input leaves no empty band under it, and its line numbers stay inside it",
+              restsLow && pane.gutterForTest.clipsToBounds,
+              "input bottom \(Int(pane.bar.frame.minY)) · numbers clipped \(pane.gutterForTest.clipsToBounds)")
+        check("a huge input takes at least two thirds of the pane, scrolled to the end with the caret there",
+              share > 0.58 && caretAtEnd && scrolledToEnd && pane.editor.frame.height > visible.height + 50,
               "input \(Int(inputH)) of \(Int(paneH)) (\(Int(share * 100))%) · caret at end \(caretAtEnd) · showing \(Int(visible.minY))-\(Int(visible.maxY)) of \(Int(pane.editor.frame.height))")
         pane.editor.setTextForTests("")
         _ = await wait(2) { pane.needsLayout = true; pane.layoutSubtreeIfNeeded(); return pane.editor.lineCount <= 1 }

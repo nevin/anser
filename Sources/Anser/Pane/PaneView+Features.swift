@@ -63,6 +63,7 @@ extension PaneView {
     var barTopForTest: CGFloat { bar.frame.maxY }
     var inputBottomForTest: CGFloat { bar.frame.minY }
     var waitChipTextForTest: String { waitChip.text }
+    var gutterForTest: NSView { gutter }
     var footerTopForTest: CGFloat { footer.frame.maxY }
 
     /// For tests: the bottom edge of the last output line (the top of the cursor's row), in pane coordinates.

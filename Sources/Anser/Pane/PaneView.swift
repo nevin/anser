@@ -192,6 +192,8 @@ final class PaneView: NSView, ShellSessionDelegate {
     private var inputWasEmpty = true
     /// The input's line count at the last layout (typing re-lays out the pane only when it changes).
     private var laidOutEditorLines = 1
+    /// Extra height a long, scrolling input takes from the empty room under it (see `layout`).
+    private var inputExtra: CGFloat = 0
     private(set) var viewportAtBottom = true
     private var followCheckScheduled = false
     /// While a command runs: where the input line was when it started, and whether
@@ -334,6 +336,8 @@ final class PaneView: NSView, ShellSessionDelegate {
         }
         gutter.editor = editor
         gutter.scroll = editorScroll
+        // Numbers of lines scrolled half out of view stay inside the input (views don't clip by default since macOS 14).
+        gutter.clipsToBounds = true
         bar.addSubview(card)
         card.addSubview(gutter)
         card.addSubview(editorScroll)
@@ -535,9 +539,17 @@ final class PaneView: NSView, ShellSessionDelegate {
         let target = NSRect(x: 0, y: reserved, width: w, height: max(0, bounds.height - reserved - headerH))
         if surfaceView.frame != target { surfaceView.frame = target }
         // Where the input line goes: right under the output when it's short, else at the bottom.
-        let h = barHeight - Self.statusHeight - stripRoom
+        var h = barHeight - Self.statusHeight - stripRoom
         let barBottom = Self.statusHeight + stripRoom
-        let barY = followTop.map { max(barBottom, $0 - h) } ?? barBottom
+        var barY = followTop.map { max(barBottom, $0 - h) } ?? barBottom
+        // A long input that already scrolls also takes the room left under it, down to the status
+        // strip, instead of leaving an empty band there.
+        inputExtra = 0
+        if barY > barBottom + 0.5, editorEnabled, !showRunning, editor.lineCount > maxEditorLines {
+            inputExtra = barY - barBottom
+            h += inputExtra
+            barY = barBottom
+        }
         bar.floating = barY > barBottom + 0.5
         let fillBottom: CGFloat = fullscreenProgram ? 0 : Self.statusHeight
         inputAreaFill.frame = NSRect(x: 0, y: fillBottom, width: w, height: max(0, target.minY - fillBottom))
@@ -565,8 +577,8 @@ final class PaneView: NSView, ShellSessionDelegate {
         card.isHidden = !editorEnabled
         // A little more room above the input line than below it.
         // From the left edge, so the ❯ can sit on the terminal's first column (by the sidebar's border).
-        card.frame = NSRect(x: 0, y: 4, width: max(40, w - pad), height: cardHeight)
-        let textH = editorTextHeight
+        card.frame = NSRect(x: 0, y: 4, width: max(40, w - pad), height: cardHeight + inputExtra)
+        let textH = editorTextHeight + inputExtra
         let gw = showRunning ? 26 : gutter.preferredWidth
         gutter.frame = NSRect(x: pad + 4, y: 4, width: gw, height: textH)
         // One line, at the prompt: put the ❯ on the terminal's first column and the command
