@@ -224,6 +224,8 @@ final class PaneView: NSView, ShellSessionDelegate {
     static let stripHeight: CGFloat = 24
     /// Space between the line at the top of the input area and the editor box.
     static let cardMargin: CGFloat = 12
+    /// Room inside the input card above and below its text.
+    static let cardPad: CGFloat = 7
     /// The input grows to show all of a long command or paste, up to two thirds of the
     /// pane (the rest keeps the output in view); past that it scrolls, caret at the end.
     static let inputShare: CGFloat = 2.0 / 3.0
@@ -472,7 +474,7 @@ final class PaneView: NSView, ShellSessionDelegate {
         return CGFloat(lines) * editor.lineHeight + editor.textContainerInset.height * 2
     }
 
-    private var cardHeight: CGFloat { editorTextHeight + 8 }
+    private var cardHeight: CGFloat { editorTextHeight + Self.cardPad * 2 }
 
     private var stripRoom: CGFloat { stripVisible ? Self.stripHeight : 0 }
 
@@ -486,7 +488,7 @@ final class PaneView: NSView, ShellSessionDelegate {
     private var reservedBarHeight: CGFloat {
         if fullscreenProgram { return 0 }
         guard editorEnabled else { return Self.statusHeight }
-        return editor.lineHeight + editor.textContainerInset.height * 2 + 8 + Self.cardMargin + Self.statusHeight + stripRoom
+        return editor.lineHeight + editor.textContainerInset.height * 2 + Self.cardPad * 2 + Self.cardMargin + Self.statusHeight + stripRoom
     }
 
     /// Whether the status strip has something to show (and so takes room under the input).
@@ -612,7 +614,7 @@ final class PaneView: NSView, ShellSessionDelegate {
         card.frame = NSRect(x: 0, y: 4 + cardShift, width: max(40, w - pad), height: cardHeight)
         let textH = editorTextHeight
         let gw = showRunning ? 26 : gutter.preferredWidth
-        gutter.frame = NSRect(x: pad + 4, y: 4, width: gw, height: textH)
+        gutter.frame = NSRect(x: pad + 4, y: Self.cardPad, width: gw, height: textH)
         // One line, at the prompt: put the ❯ on the terminal's first column and the command
         // on its third, so the input reads as the next "❯ command" row of the output above.
         if !showRunning, !gutter.running, editor.lineCount <= 1, !gutter.alwaysNumbers, surfaceView.cellSize.width > 0 {
@@ -621,13 +623,13 @@ final class PaneView: NSView, ShellSessionDelegate {
             let textPad = editor.textContainerInset.width + (editor.textContainer?.lineFragmentPadding ?? 5)
             let gx = col0 - GutterView.promptInset
             let tx = col0 + 2 * cellW - textPad
-            if gx >= 0, tx - gx >= 12 { gutter.frame = NSRect(x: gx, y: 4, width: tx - gx, height: textH) }
+            if gx >= 0, tx - gx >= 12 { gutter.frame = NSRect(x: gx, y: Self.cardPad, width: tx - gx, height: textH) }
         }
         let ex = gutter.frame.maxX
 
         // The command gets the whole line: commands can be long.
         let resized = editorScroll.frame.height != textH
-        editorScroll.frame = NSRect(x: ex, y: 4, width: max(10, card.bounds.width - ex - 8), height: textH)
+        editorScroll.frame = NSRect(x: ex, y: Self.cardPad, width: max(10, card.bounds.width - ex - 8), height: textH)
         editor.frame.size.width = editorScroll.contentSize.width
         editor.minSize = NSSize(width: 0, height: textH)
         // When the input grows or shrinks, the caret stays in view (at the end after a paste or recall).
@@ -813,7 +815,7 @@ final class PaneView: NSView, ShellSessionDelegate {
         let hiddenPrompt = session.atPrompt && session.integrated && Services.shared.config.shellPrompt == "hidden"
         // Input band top → middle of its first line (not of the whole input: a command
         // of several lines would otherwise be pushed up over the output by half its height).
-        let textOffset = Self.cardMargin + editor.textContainerInset.height + editor.lineHeight / 2
+        let textOffset = Self.cardMargin - 4 + Self.cardPad + editor.textContainerInset.height + editor.lineHeight / 2
         let top = hiddenPrompt ? cursorTop - cellH / 2 + textOffset : cursorTop - cellH - 2
         // Close to the bottom anyway: rest just above the status row rather than a few points over it.
         guard top - barHeight > 20 else { return nil }
@@ -846,7 +848,7 @@ final class PaneView: NSView, ShellSessionDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
             guard let self else { return }
             self.followCheckScheduled = false
-            if self.followCheckDiffers() { self.needsLayout = true }
+            if self.followCheckDiffers() { self.needsLayout = true; self.layoutSubtreeIfNeeded() }
         }
     }
 
@@ -907,14 +909,29 @@ final class PaneView: NSView, ShellSessionDelegate {
         followTimer?.tolerance = interval / 3
     }
 
+    /// Test diagnostics: follow ticks run, skipped off screen, and relayouts they asked for.
+    var followStatsForTest = (ticks: 0, offScreen: 0, relayouts: 0)
+    var followTimerIntervalForTest: Double? { followTimer?.timeInterval }
+
     private func followTick() {
+        followStatsForTest.ticks += 1
         let slow = (followTimer?.timeInterval ?? 0) >= 1
-        guard sessionIsVisible else { if !slow { setFollowTimer(true, interval: 1) }; return }
+        // Hidden (another tab, a covered window): still check, once a second, so the page is
+        // already right when it shows again.
+        let onScreen = paneOnScreen
+        if !onScreen {
+            followStatsForTest.offScreen += 1
+            if !slow { setFollowTimer(true, interval: 1) }
+            guard window != nil else { return }
+        }
         if followCheckDiffers() {
+            followStatsForTest.relayouts += 1
             needsLayout = true
-            if slow { setFollowTimer(true) }
+            layoutSubtreeIfNeeded()
+            if slow, onScreen { setFollowTimer(true) }
             return
         }
+        guard onScreen else { return }
         followStillTicks += 1
         if !slow, followStillTicks >= 16 { setFollowTimer(true, interval: 1) }
     }
@@ -1552,6 +1569,14 @@ final class PaneView: NSView, ShellSessionDelegate {
     private var shownBranch: String?
 
     /// Whether you can see this pane now: Anser in front, this window showing, this tab selected.
+    /// The tab is showing in a window on screen, whether or not Anser is the active app
+    /// (output keeps arriving while you work in another app beside it).
+    var paneOnScreen: Bool {
+        guard let w = window, w.isVisible, w.occlusionState.contains(.visible),
+              let wc = windowController, let tab = wc.tab(for: self) else { return false }
+        return wc.selectedTab === tab
+    }
+
     var sessionIsVisible: Bool {
         guard AppDelegate.shared.isActive, let w = window, w.isVisible, w.occlusionState.contains(.visible),
               let wc = windowController, let tab = wc.tab(for: self) else { return false }
@@ -1851,7 +1876,7 @@ extension PaneView {
         let height = max(rowH * 2, top - chrome + rowH)
         let rest = chrome - rowH
         // The input band: margin, card, its whole text.
-        let h = Self.cardMargin + editorTextHeight + 8
+        let h = Self.cardMargin + editorTextHeight + Self.cardPad * 2
         // The cursor's row, measured while the terminal shows live output (cached otherwise).
         var cellH = rowH
         if let surface = surfaceView.surface {
@@ -1865,7 +1890,7 @@ extension PaneView {
         let c = docCursorTop ?? height
         // At a hidden prompt the input takes the cursor's (empty) row; otherwise it goes below it.
         let hiddenPrompt = !docEndBelowCursor && !showRunning && session.atPrompt && session.integrated && Services.shared.config.shellPrompt == "hidden"
-        let textOffset = Self.cardMargin + editor.textContainerInset.height + editor.lineHeight / 2
+        let textOffset = Self.cardMargin - 4 + Self.cardPad + editor.textContainerInset.height + editor.lineHeight / 2
         let adj = hiddenPrompt ? -cellH / 2 + textOffset : -cellH - 2
         // At the end of the page: the input's bottom on the status strip (lifting the output) or,
         // with short output, right under it.

@@ -418,7 +418,7 @@ enum SelfTest {
             let ed = pane.editor
             let cardTop = pane.convert(ed.bounds, from: ed).maxY - ed.textContainerInset.height
             lateGap = cursorBottom + CGFloat(ch) - cardTop
-            note("late output: cursor bottom \(cursorBottom) · card top \(cardTop) · bar \(pane.bar.frame) · terminal \(pane.surfaceView.frame) · cached \(pane.docCursorTop.map { "\($0)" } ?? "nil") rows \(pane.docRows) atBottom \(pane.viewportAtBottom)")
+            note("late output: cursor bottom \(cursorBottom) · card top \(cardTop) · bar \(pane.bar.frame) · terminal \(pane.surfaceView.frame) · cached \(pane.docCursorTop.map { "\($0)" } ?? "nil") rows \(pane.docRows) atBottom \(pane.viewportAtBottom) · follow \(pane.followStatsForTest) timer \(pane.followTimerIntervalForTest.map { "\($0)" } ?? "off") doc \(pane.documentMode) running \(s.running != nil) atPrompt \(s.atPrompt)")
         }
         check("one page: late output moves the input below it by itself", lateGap > -1,
               "input top is \(Int(-lateGap))pt above the cursor row's bottom")
