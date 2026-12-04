@@ -201,6 +201,8 @@ final class PaneView: NSView, ShellSessionDelegate {
     private(set) var docRows = 0
     /// One page: top of the cursor's row from the terminal view's bottom, measured on live output.
     var docCursorTop: CGFloat?
+    /// The page's output ends on a row of text below the cursor (see `documentOutputEnd`).
+    var docEndBelowCursor = false
     /// Scrollback rows above the live screen (from the terminal's scrollbar).
     private(set) var historyRows = 0
     var revealCaretPending = false
@@ -848,16 +850,34 @@ final class PaneView: NSView, ShellSessionDelegate {
         }
     }
 
+    /// Where the page's output ends, in points from the terminal's top (the bottom of that row).
+    /// Usually the cursor's row; but a running program can move the cursor up to redraw lines
+    /// (progress bars, parallel downloads) with its output still drawn below it, and the input
+    /// must not cover that. `belowCursor` says the end is a row of text under the cursor.
+    func documentOutputEnd(_ surface: ghostty_surface_t) -> (y: CGFloat, cellH: CGFloat, belowCursor: Bool) {
+        var x = 0.0, y = 0.0, cw = 0.0, ch = 0.0
+        ghostty_surface_ime_point(surface, &x, &y, &cw, &ch)
+        let cellH = ch > 0 ? CGFloat(ch) : rowHeightPoints
+        guard session.running != nil else { return (CGFloat(y), cellH, false) }
+        let rows = Int(ghostty_surface_size(surface).rows)
+        let cursorRow = Int((CGFloat(y) / cellH).rounded()) - 1
+        guard cursorRow >= 0, cursorRow < rows - 1 else { return (CGFloat(y), cellH, false) }
+        for r in stride(from: rows - 1, to: cursorRow, by: -1) {
+            if let t = surfaceView.rowText(r), t.contains(where: { !$0.isWhitespace }) {
+                return (CGFloat(y) + CGFloat(r - cursorRow) * cellH, cellH, true)
+            }
+        }
+        return (CGFloat(y), cellH, false)
+    }
+
     /// Whether the input is out of place: in one-page mode, the cursor's row moved since the
     /// last layout (the input goes right under it); otherwise the follow position changed.
     private func followCheckDiffers() -> Bool {
         if documentMode {
             guard docRows == 0, viewportAtBottom, let surface = surfaceView.surface else { return false }
-            var x = 0.0, y = 0.0, cw = 0.0, ch = 0.0
-            ghostty_surface_ime_point(surface, &x, &y, &cw, &ch)
-            let cellH = ch > 0 ? CGFloat(ch) : rowHeightPoints
-            let now = surfaceView.frame.height - CGFloat(y) + cellH
-            return docCursorTop.map { abs($0 - now) > 0.5 } ?? true
+            let end = documentOutputEnd(surface)
+            let now = surfaceView.frame.height - end.y + end.cellH
+            return docCursorTop.map { abs($0 - now) > 0.5 } ?? true || end.belowCursor != docEndBelowCursor
         }
         return computeFollowTop() != followTop
     }
@@ -1835,16 +1855,16 @@ extension PaneView {
         // The cursor's row, measured while the terminal shows live output (cached otherwise).
         var cellH = rowH
         if let surface = surfaceView.surface {
-            var x = 0.0, y = 0.0, cw = 0.0, ch = 0.0
-            ghostty_surface_ime_point(surface, &x, &y, &cw, &ch)
-            if ch > 0 { cellH = CGFloat(ch) }
+            let end = documentOutputEnd(surface)
+            cellH = end.cellH
             if docRows == 0, viewportAtBottom, abs(surfaceView.frame.height - height) < 0.5 {
-                docCursorTop = height - CGFloat(y) + cellH
+                docCursorTop = height - end.y + cellH
+                docEndBelowCursor = end.belowCursor
             }
         }
         let c = docCursorTop ?? height
         // At a hidden prompt the input takes the cursor's (empty) row; otherwise it goes below it.
-        let hiddenPrompt = !showRunning && session.atPrompt && session.integrated && Services.shared.config.shellPrompt == "hidden"
+        let hiddenPrompt = !docEndBelowCursor && !showRunning && session.atPrompt && session.integrated && Services.shared.config.shellPrompt == "hidden"
         let textOffset = Self.cardMargin + editor.textContainerInset.height + editor.lineHeight / 2
         let adj = hiddenPrompt ? -cellH / 2 + textOffset : -cellH - 2
         // At the end of the page: the input's bottom on the status strip (lifting the output) or,

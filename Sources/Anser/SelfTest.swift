@@ -422,6 +422,25 @@ enum SelfTest {
         }
         check("one page: late output moves the input below it by itself", lateGap > -1,
               "input top is \(Int(-lateGap))pt above the cursor row's bottom")
+        // A program that moves the cursor up to redraw lines (brew's downloads): the running
+        // command's card stays below everything it drew, not under the cursor.
+        pane.run("clear # anser-selftest")
+        _ = await wait(10) { s.atPrompt && s.blocks.last?.command.hasPrefix("clear") == true }
+        pane.run("printf 'redraw-%s\\n' 1 2 3 4 5 6 7 8; printf '\\033[6A'; sleep 3 # anser-selftest")
+        _ = await wait(5) { (pane.surfaceView.viewportText() ?? "").contains("redraw-8") }
+        await sleep(1)
+        var redrawGap: CGFloat = -999
+        if let surface = pane.surfaceView.surface,
+           let row = (0..<80).last(where: { pane.surfaceView.rowText($0)?.contains("redraw-8") == true }) {
+            let cellH = pane.surfaceView.frame.height / CGFloat(max(1, Int(ghostty_surface_size(surface).rows)))
+            let lastBottom = pane.surfaceView.frame.maxY - CGFloat(row + 1) * cellH
+            let cardTop = pane.convert(pane.card.bounds, from: pane.card).maxY
+            redrawGap = lastBottom - cardTop
+            note("redraw: last row \(row) bottom \(Int(lastBottom)) · card top \(Int(cardTop)) · running \(pane.showRunning)")
+        }
+        check("one page: a program redrawing lines above its cursor isn't covered by the running card", redrawGap > -2,
+              "card top is \(Int(-redrawGap))pt over the last line of output")
+        _ = await wait(6) { s.atPrompt }
         pane.run("clear # anser-selftest")
         _ = await wait(10) { s.atPrompt && s.blocks.last?.command.hasPrefix("clear") == true }
         pane.run("echo one-page-short # anser-selftest")
