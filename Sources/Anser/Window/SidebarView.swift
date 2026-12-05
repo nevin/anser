@@ -169,6 +169,51 @@ final class SidebarView: NSView {
             }
         }
 
+        // Worktrees of this repository: open one in a tab, add or remove one.
+        if !s.isRemote, s.gitBranch != nil, let gd = GitInfo.gitDir(for: s.cwd) {
+            let list = GitWorktrees.list(gitDir: gd)
+            let here = GitWorktrees.containing(s.cwd, in: list)
+            if list.count > 1, section("Worktrees", count: list.count) {
+                for w in list {
+                    let current = here?.path == w.path
+                    let detail = w.missing ? "folder missing" : (w.isMain ? "main · " : "") + PathDisplay.short(w.path, max: 28)
+                    var actions: [SidebarRow.Action] = []
+                    if !w.missing {
+                        actions.append(.init(symbol: "plus.square.on.square", tip: "Open in a new tab") { AppDelegate.shared.openTab(cwd: w.path, run: nil) })
+                    }
+                    row(symbol: current ? "checkmark.circle.fill" : (w.missing ? "exclamationmark.triangle" : "folder"), text: w.title, detail: detail,
+                        color: current ? t.green : (w.missing ? t.dim : t.foreground),
+                        tooltip: w.path + (w.locked ? "\nLocked" : "") + (current ? "\nYou're here" : "\nClick to open it in a tab · right-click for more"),
+                        actions: actions, highlighted: current,
+                        menu: { [weak self] in self?.worktreeMenu(w, pane: pane, current: current) }) { [weak self] in
+                        guard !current, !w.missing else { return }
+                        self?.openWorktree(w)
+                    }
+                }
+                row(symbol: "plus", text: "New worktree…", detail: nil, color: t.dim, tooltip: "Check out a branch in its own folder and open it in a new tab") {
+                    pane.promptNewWorktree()
+                }
+            }
+        }
+
+        // Errors from the last failed build or lint: open each at its line.
+        if let (report, cmd, cwd) = pane.buildReport, !report.problems.isEmpty, section("Build errors", count: report.problems.count) {
+            for p in report.problems.prefix(40) {
+                let name = (p.file as NSString).lastPathComponent + ":\(p.line)"
+                row(symbol: p.severity == .error ? "xmark.circle" : "exclamationmark.triangle", text: p.message, detail: name,
+                    color: p.severity == .error ? t.red : t.yellow,
+                    tooltip: p.location + (p.code.map { "  [\($0)]" } ?? "") + "\n" + p.message + "\nClick to open", wraps: true) {
+                    pane.openProblem(p, cwd: cwd)
+                }
+            }
+            if report.problems.count > 40 {
+                row(symbol: "ellipsis", text: "\(report.problems.count - 40) more", detail: nil, color: t.dim) { pane.showProblemsMenu(from: pane.problemsChip) }
+            }
+            row(symbol: "arrow.clockwise", text: "Run again", detail: report.tool, color: t.dim, tooltip: cmd) {
+                if s.atPrompt { pane.run(s.cwd == cwd ? cmd : "cd \(ShellLexer.escape(cwd)) && \(cmd)") } else { NSSound.beep() }
+            }
+        }
+
         // Failed tests from the last test run: open one, re-run just it.
         if let (report, cmd, cwd) = pane.testReport, !report.failures.isEmpty, section("Failed tests", count: report.failures.count) {
             for f in report.failures.prefix(20) {
@@ -491,6 +536,56 @@ final class SidebarView: NSView {
 
     /// Adds a section header; returns false when the section is folded.
     @discardableResult
+    private func openWorktree(_ w: GitWorktrees.Worktree) {
+        // Already open in a tab? Go there.
+        if let p = AppDelegate.shared.allPanes.first(where: { !$0.session.isRemote && GitWorktrees.containing($0.session.cwd, in: [w]) != nil }),
+           AppDelegate.shared.reveal(sessionID: p.session.id) {
+            return
+        }
+        AppDelegate.shared.openTab(cwd: w.path, run: nil)
+    }
+
+    private func worktreeMenu(_ w: GitWorktrees.Worktree, pane: PaneView, current: Bool) -> NSMenu {
+        let m = NSMenu()
+        if !w.missing {
+            m.addItem(ClosureMenuItem(title: "Open in New Tab") { AppDelegate.shared.openTab(cwd: w.path, run: nil) })
+            if !current {
+                m.addItem(ClosureMenuItem(title: "Go There in This Tab") {
+                    if pane.session.atPrompt { pane.run("cd \(ShellLexer.escape(w.path))") } else { NSSound.beep() }
+                })
+            }
+            m.addItem(ClosureMenuItem(title: "Open in Editor") { FileActions.openInEditor(PathLink(path: w.path), pane: pane) })
+        }
+        m.addItem(ClosureMenuItem(title: "Copy Path") { TerminalWindowController.copy(w.path) })
+        if !w.isMain {
+            m.addItem(.separator())
+            if w.missing {
+                m.addItem(ClosureMenuItem(title: "Forget Missing Worktrees (git worktree prune)") {
+                    if pane.session.atPrompt { pane.run("git worktree prune") } else { NSSound.beep() }
+                })
+            } else {
+                let remove = ClosureMenuItem(title: "Remove Worktree…") { [weak self] in self?.confirmRemoveWorktree(w, pane: pane) }
+                remove.isEnabled = !current
+                if current { remove.toolTip = "You're in this worktree. Go to another one first." }
+                m.addItem(remove)
+            }
+        }
+        return m
+    }
+
+    private func confirmRemoveWorktree(_ w: GitWorktrees.Worktree, pane: PaneView) {
+        guard let win = window else { return }
+        let a = NSAlert()
+        a.messageText = "Remove the worktree for “\(w.title)”?"
+        a.informativeText = "This deletes the folder \(PathDisplay.short(w.path)). The branch and its commits stay. Git refuses if the folder has changes that aren't committed."
+        a.addButton(withTitle: "Remove")
+        a.addButton(withTitle: "Cancel")
+        a.beginSheetModal(for: win) { r in
+            guard r == .alertFirstButtonReturn else { return }
+            if pane.session.atPrompt { pane.run(GitWorktrees.removeCommand(path: w.path)) } else { pane.flash("Wait for the running command to finish") }
+        }
+    }
+
     private func section(_ title: String, count: Int? = nil) -> Bool {
         // Hidden sections aren't built at all.
         if SidebarPrefs.hidden.contains(title) { hiddenNow.append(title); return false }

@@ -544,6 +544,45 @@ enum SelfTest {
         try? FileManager.default.removeItem(atPath: repo)
     }
 
+    /// Worktrees: listed from the repo, the add command makes one, and a tab in it says so.
+    @MainActor
+    static func worktreeChecks(_ pane: PaneView, tmp: String) async {
+        let s = pane.session
+        let base = (tmp as NSString).appendingPathComponent("anser-selftest-worktrees")
+        let repo = base + "/app"
+        try? FileManager.default.removeItem(atPath: base)
+        try? FileManager.default.createDirectory(atPath: repo, withIntermediateDirectories: true)
+        func git(_ args: [String]) {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            p.arguments = ["-C", repo, "-c", "user.name=anser-selftest", "-c", "user.email=selftest@example.invalid"] + args
+            p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+            try? p.run(); p.waitUntilExit()
+        }
+        git(["init", "-q", "-b", "main"])
+        git(["commit", "-q", "--allow-empty", "-m", "init"])
+        _ = await wait(10) { s.atPrompt }
+        pane.run("cd \(ShellLexer.escape(repo)) # anser-selftest")
+        _ = await wait(10) { s.atPrompt && s.gitBranch == "main" && s.cwd.hasSuffix("/app") }
+        let path = GitWorktrees.suggestedPath(mainRoot: repo, branch: "anser-selftest/wt")
+        check("a new worktree goes next to the repo", path == base + "/app-anser-selftest-wt", path)
+        let gd = GitInfo.gitDir(for: repo) ?? ""
+        let add = GitWorktrees.addCommand(path: path, branch: "anser-selftest/wt", newBranch: !GitWorktrees.branchExists("anser-selftest/wt", gitDir: gd), base: "main")
+        pane.run(add + " && cd \(ShellLexer.escape(path)) # anser-selftest")
+        let moved = await wait(10) { s.atPrompt && s.cwd.hasSuffix("/app-anser-selftest-wt") && s.gitBranch == "anser-selftest/wt" }
+        let list = GitWorktrees.list(gitDir: GitInfo.gitDir(for: path) ?? "")
+        check("worktrees are listed from the repo", list.map(\.title) == ["main", "anser-selftest/wt"] && list.first?.isMain == true,
+              list.map(\.title).joined(separator: ", "))
+        pane.refreshBar()
+        check("the branch chip says when a tab is in a worktree", moved && pane.branchChipTooltip?.contains("worktree") == true, pane.branchChipTooltip ?? "-")
+        pane.run("cd \(ShellLexer.escape(repo)) && " + GitWorktrees.removeCommand(path: path) + " # anser-selftest")
+        let removed = await wait(10) { s.atPrompt && !FileManager.default.fileExists(atPath: path) }
+        check("removing a worktree deletes its folder", removed && GitWorktrees.list(gitDir: gd).count == 1)
+        pane.run("cd \(ShellLexer.escape(tmp)) # anser-selftest")
+        _ = await wait(10) { s.atPrompt }
+        try? FileManager.default.removeItem(atPath: base)
+    }
+
     /// Room between commands: an empty row after each one, with the faint line drawn in it.
     @MainActor
     static func commandGapChecks(_ pane: PaneView) async {
@@ -1074,6 +1113,36 @@ enum SelfTest {
         } else {
             check("a failed test can be re-run on its own", false, "no report")
         }
+
+        // Build errors: listed after a failing build, opened at the line and column, cleared when it builds.
+        try? fm.createDirectory(atPath: wt + "/src", withIntermediateDirectories: true)
+        try? (Array(repeating: "let x = 1", count: 20).joined(separator: "\n") + "\n").write(toFile: wt + "/src/app.ts", atomically: true, encoding: .utf8)
+        try? """
+        #!/bin/sh
+        if [ -f fixed.flag ]; then exit 0; fi
+        echo "src/app.ts(12,5): error TS2322: Type 'string' is not assignable to type 'number'."
+        echo "src/app.ts:3:1 - error TS2304: Cannot find name 'foo'."
+        echo ""
+        echo "Found 2 errors in the same file, starting at: src/app.ts:3"
+        exit 2
+        """.write(toFile: wt + "/anser-selftest/tsc", atomically: true, encoding: .utf8)
+        chmod(wt + "/anser-selftest/tsc", 0o755)
+        pane.run("./anser-selftest/tsc --noEmit")
+        ok = await wait(8) { pane.buildReport?.report.problems.count == 2 }
+        pane.refreshBar()
+        check("build errors are listed after a failing build", ok && pane.problemsChip.text == "2 errors", pane.problemsChip.text)
+        if let (r, _, cwd) = pane.buildReport, let p = r.problems.first {
+            pane.openProblem(p, cwd: cwd)
+            check("a build error opens at its line", pane.lastOpenedLink?.path.hasSuffix("src/app.ts") == true && pane.lastOpenedLink?.line == 12,
+                  "\(String(describing: pane.lastOpenedLink))")
+            check("the build errors menu lists them", pane.problemsMenu()?.items.contains { $0.title.hasPrefix("app.ts:12") } == true)
+        }
+        check("failed tests don't show as build errors", pane.testReport == nil || pane.testReport?.command != pane.buildReport?.command)
+        try? "".write(toFile: wt + "/fixed.flag", atomically: true, encoding: .utf8)
+        pane.run("./anser-selftest/tsc --noEmit")
+        ok = await wait(8) { pane.buildReport == nil }
+        pane.refreshBar()
+        check("a passing build clears the errors", ok && pane.problemsChip.text.isEmpty, pane.problemsChip.text)
 
         // When this finishes: run next, but only if it worked.
         pane.run("sleep 1 # anser-selftest")
@@ -3700,6 +3769,7 @@ enum SelfTest {
         await themeOverrideChecks(wc)
         await commandGapChecks(pane)
         await branchWatchChecks(pane, tmp: tmp)
+        await worktreeChecks(pane, tmp: tmp)
         await proseAndContinuationChecks(pane)
         await closeBusyTabsCheck(pane, wc, tmp: tmp)
         await runtimeChecks(pane, wc, tmp: tmp)

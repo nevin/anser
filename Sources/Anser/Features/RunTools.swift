@@ -92,6 +92,8 @@ extension PaneView {
 
     func setUpRunToolChips() {
         testsChip.onClick = { [weak self] in self?.showFailedTestsMenu(from: self?.testsChip) }
+        footer.addSubview(problemsChip)
+        problemsChip.onClick = { [weak self] in self?.showProblemsMenu(from: self?.problemsChip) }
         watchChip.onClick = { [weak self] in self?.showWatchMenu() }
         afterChip.onClick = { [weak self] in self?.showAfterMenu() }
         envChip.onClick = { [weak self] in self?.showProjectEnvMenu() }
@@ -120,6 +122,16 @@ extension PaneView {
         } else {
             testsChip.filled = nil
             testsChip.set(symbol: nil, text: "", color: dim)
+        }
+        if let r = buildReport?.report, !r.problems.isEmpty {
+            let color = r.errors > 0 ? t.red : t.yellow
+            problemsChip.filled = color
+            problemsChip.set(symbol: "exclamationmark.triangle", text: r.summary, color: color,
+                             tooltip: r.problems.prefix(8).map { ($0.severity == .error ? "✗ " : "⚠ ") + ($0.file as NSString).lastPathComponent + ":\($0.line)  " + String($0.message.prefix(70)) }.joined(separator: "\n")
+                                + (r.problems.count > 8 ? "\n…" : "") + "\nClick to open one")
+        } else {
+            problemsChip.filled = nil
+            problemsChip.set(symbol: nil, text: "", color: dim)
         }
         if let w = fileWatch {
             let away = session.cwd != w.cwd
@@ -170,6 +182,7 @@ extension PaneView {
             self.finishWatchers = []
             due.forEach { $0(b, out) }
             self.checkTestFailures(b, output: out)
+            self.checkBuildProblems(b, output: out)
             self.checkHabit(b)
             self.checkFixHint(b)
             self.checkPortInUse(b, output: out)
@@ -433,14 +446,96 @@ extension PaneView {
     /// Opens a failure's file at its line (searching the project when the runner printed a bare file name).
     func openTestLocation(_ f: TestFailures.Failure, cwd: String) {
         guard let file = f.file else { return }
+        if openLocation(file: file, line: f.line, column: nil, cwd: cwd) { Services.shared.record("tests.open") }
+    }
+
+    /// Opens `file` (relative to `cwd`, or found in the project) at a line and column.
+    @discardableResult
+    func openLocation(file: String, line: Int?, column: Int?, cwd: String) -> Bool {
         let fm = FileManager.default
         var path: String?
         let direct = file.hasPrefix("/") ? file : (cwd as NSString).appendingPathComponent(file)
         if fm.fileExists(atPath: direct) { path = direct }
         else { path = Self.findFile(named: (file as NSString).lastPathComponent, under: WatchRules.root(for: cwd), endingWith: file) }
-        guard let p = path else { flash("Couldn't find \(file)"); return }
-        Services.shared.record("tests.open")
-        if !openFile(p + (f.line.map { ":\($0)" } ?? "")) { NSWorkspace.shared.open(URL(fileURLWithPath: p)) }
+        guard let p = path else { flash("Couldn't find \(file)"); return false }
+        let at = line.map { ":\($0)" + (column.map { ":\($0)" } ?? "") } ?? ""
+        if !openFile(p + at) { NSWorkspace.shared.open(URL(fileURLWithPath: p)) }
+        return true
+    }
+
+    // MARK: Build errors
+
+    func checkBuildProblems(_ b: ShellSession.Block, output: String) {
+        guard Services.shared.config.problemList, !session.isRemote, !b.command.isEmpty else { return }
+        let ok = (b.exitCode ?? 0) == 0
+        if ok {
+            // A passing build (or the same command) clears the list.
+            guard let current = buildReport else { return }
+            if b.command == current.command || BuildProblems.isBuildCommand(b.command) {
+                buildReport = nil
+                refreshBar()
+                if windowController?.focusedPane === self { windowController?.refreshSidebar() }
+            }
+            return
+        }
+        // Failed tests are listed as tests; this is for code that didn't build or lint.
+        if let t = testReport, t.command == b.command { return }
+        guard let r = BuildProblems.report(command: b.command, output: output) else {
+            if let current = buildReport, current.command == b.command { buildReport = nil; refreshBar() }
+            return
+        }
+        buildReport = (r, b.command, b.cwd)
+        Services.shared.record("build.problems")
+        refreshBar()
+        if windowController?.focusedPane === self { windowController?.refreshSidebar() }
+    }
+
+    func showProblemsMenu(from chip: ChipView?) {
+        guard let menu = problemsMenu() else { flash("No build errors from the last build"); return }
+        if let chip, !chip.isHidden {
+            menu.popUp(positioning: nil, at: NSPoint(x: chip.frame.minX, y: chip.frame.maxY + 2), in: footer)
+        } else {
+            menu.popUp(positioning: nil, at: NSPoint(x: 20, y: footer.frame.maxY), in: self)
+        }
+    }
+
+    func openProblem(_ p: BuildProblems.Problem, cwd: String) {
+        if openLocation(file: p.file, line: p.line, column: p.column, cwd: cwd) { Services.shared.record("build.open") }
+    }
+
+    func problemsMenu() -> NSMenu? {
+        guard let (r, cmd, cwd) = buildReport, !r.problems.isEmpty else { return nil }
+        let m = NSMenu()
+        let head = NSMenuItem(title: "\(r.summary) · \(r.tool)", action: nil, keyEquivalent: "")
+        head.isEnabled = false
+        m.addItem(head)
+        for p in r.problems.prefix(30) {
+            let name = (p.file as NSString).lastPathComponent + ":\(p.line)"
+            let msg = p.message.count > 70 ? String(p.message.prefix(69)) + "…" : p.message
+            let item = ClosureMenuItem(title: name + "  " + msg) { [weak self] in self?.openProblem(p, cwd: cwd) }
+            item.image = NSImage(systemSymbolName: p.severity == .error ? "xmark.circle" : "exclamationmark.triangle", accessibilityDescription: nil)
+            item.toolTip = p.location + (p.code.map { "  [\($0)]" } ?? "") + "\n" + p.message + "\nClick to open"
+            m.addItem(item)
+        }
+        if r.problems.count > 30 {
+            let more = NSMenuItem(title: "\(r.problems.count - 30) more (see the sidebar)", action: nil, keyEquivalent: "")
+            more.isEnabled = false
+            m.addItem(more)
+        }
+        m.addItem(.separator())
+        m.addItem(ClosureMenuItem(title: "Copy All") {
+            TerminalWindowController.copy(r.problems.map { "\($0.location): \($0.severity.rawValue): \($0.message)" + ($0.code.map { " [\($0)]" } ?? "") }.joined(separator: "\n"))
+        })
+        m.addItem(ClosureMenuItem(title: "Run “\(cmd.prefix(40))” Again") { [weak self] in
+            guard let self, self.session.atPrompt else { NSSound.beep(); return }
+            self.run(self.session.cwd == cwd ? cmd : "cd \(ShellLexer.escape(cwd)) && \(cmd)")
+        })
+        m.addItem(ClosureMenuItem(title: "Dismiss") { [weak self] in
+            self?.buildReport = nil
+            self?.refreshBar()
+            self?.windowController?.refreshSidebar()
+        })
+        return m
     }
 
     /// A file by name under `root` (skipping dependencies and build output), preferring one whose path ends with `endingWith`.

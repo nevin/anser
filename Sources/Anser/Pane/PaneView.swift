@@ -43,6 +43,7 @@ final class PaneView: NSView, ShellSessionDelegate {
     let contextChip = ChipView()
     let reconnectChip = ChipView()
     let testsChip = ChipView()
+    let problemsChip = ChipView()
     let watchChip = ChipView()
     let afterChip = ChipView()
     let envChip = ChipView()
@@ -78,6 +79,8 @@ final class PaneView: NSView, ShellSessionDelegate {
     var recorder: TabRecorder?
     /// Failed tests from the last test command (see TestFailures).
     var testReport: (report: TestFailures.Report, command: String, cwd: String)?
+    /// Compiler and linter errors from the last failed build (see BuildProblems).
+    var buildReport: (report: BuildProblems.Report, command: String, cwd: String)?
     /// One-shot callbacks for the next command that finishes: (block, output).
     var finishWatchers: [(ShellSession.Block, String) -> Void] = []
     /// What to do when the running command finishes (notify, run next).
@@ -662,7 +665,7 @@ final class PaneView: NSView, ShellSessionDelegate {
         let y = ((Self.statusHeight - Self.chipHeight) / 2).rounded()
         let onInputLine: [ChipView] = stripChips
         let chips = ([cwdChip, recChip, waitChip, reconnectChip, afterChip, watchChip, logChip, forwardChip, badgeChip, contextChip, envChip, nodeChip, broadcastChip, shareChip, branchChip, prChip, conflictChip, changesChip,
-                     portChip, heavyChip, serverChip, statusChip, testsChip, fixChip, hintChip, explainChip, aliasChip] + pluginChipViews).filter { c in !onInputLine.contains { $0 === c } }
+                     portChip, heavyChip, serverChip, statusChip, testsChip, problemsChip, fixChip, hintChip, explainChip, aliasChip] + pluginChipViews).filter { c in !onInputLine.contains { $0 === c } }
         let moreX = w - pad - 18
         buttons.forEach { $0.isHidden = true }
         moreButton.isHidden = false
@@ -680,7 +683,7 @@ final class PaneView: NSView, ShellSessionDelegate {
         let room = rowEnd - spacing - rowStart
         // Recording, sharing and typing in all panes affect privacy or where input goes: they come first and never fold into +N.
         let mustShow: [ChipView] = [recChip, shareChip, broadcastChip]
-        let priorities = (mustShow + [cwdChip, waitChip, reconnectChip, afterChip, watchChip, logChip, forwardChip, hintChip, badgeChip, contextChip, conflictChip, portChip, statusChip, testsChip, heavyChip, serverChip,
+        let priorities = (mustShow + [cwdChip, waitChip, reconnectChip, afterChip, watchChip, logChip, forwardChip, hintChip, badgeChip, contextChip, conflictChip, portChip, statusChip, testsChip, problemsChip, heavyChip, serverChip,
                           envChip, nodeChip, fixChip, aliasChip, branchChip, changesChip, prChip, explainChip] + pluginChipViews).filter { c in !onInputLine.contains { $0 === c } }
         var active = priorities.filter { !$0.text.isEmpty }.map { ($0, $0.preferredWidth) }
         // Keep the row calm: the folder and branch, plus the most important few.
@@ -976,6 +979,11 @@ final class PaneView: NSView, ShellSessionDelegate {
             tests.image = NSImage(systemSymbolName: "xmark.octagon", accessibilityDescription: nil)
             m.addItem(tests)
         }
+        if buildReport != nil {
+            let problems = ClosureMenuItem(title: "Build Errors…") { [weak self] in self?.showProblemsMenu(from: self?.problemsChip) }
+            problems.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil)
+            m.addItem(problems)
+        }
         m.addItem(.separator())
         let save = ClosureMenuItem(title: "Save Command to Notebook") { [weak self] in self?.saveToNotebook() }
         save.keyEquivalent = "s"; save.keyEquivalentModifierMask = [.command, .option]
@@ -1259,7 +1267,9 @@ final class PaneView: NSView, ShellSessionDelegate {
             branchChip.set(symbol: "exclamationmark.shield", text: b, color: t.yellow,
                            tooltip: "Automatic git checks are off in this repo: its .git/config can make git run programs (e.g. core.fsmonitor or filters). Check it before running git here.")
         } else if let b = s.gitBranch, !s.isRemote {
-            branchChip.set(symbol: "arrow.triangle.branch", text: b, color: dim, tooltip: "Switch branch (⇧⌘B)")
+            let linked = s.gitDirPath.map { GitWorktrees.isLinked(gitDir: $0) } ?? false
+            branchChip.set(symbol: linked ? "square.on.square" : "arrow.triangle.branch", text: b, color: dim,
+                           tooltip: linked ? "A worktree: this folder has its own checkout of “\(b)”\nClick to switch branch (⇧⌘B)" : "Switch branch (⇧⌘B)")
         } else {
             branchChip.set(symbol: nil, text: "", color: dim)
         }

@@ -44,6 +44,7 @@ final class SettingsWindowController: NSWindowController, NSComboBoxDelegate {
         Toggle(section: .privacy, path: ["autoCleanHistory"], title: "Once a week, move typos in my history to Recently Deleted", defaultValue: false),
         Toggle(section: .helpers, path: ["suggestAliases"], title: "Suggest an alias for long commands I keep typing", defaultValue: true),
         Toggle(section: .helpers, path: ["testFailureList"], title: "List failed tests after a test run (open one, re-run just that test)", defaultValue: true),
+        Toggle(section: .helpers, path: ["problemList"], title: "List build and lint errors after a build fails (open each at its line)", defaultValue: true),
         Toggle(section: .privacy, path: ["syncHistory"], title: "Share command history between my Macs (iCloud Drive or the notebook's folder)", defaultValue: false),
         Toggle(section: .privacy, path: ["usageStats"], title: "Count which features I use, only on this Mac (Help → Your Feature Usage)", defaultValue: false),
     ]

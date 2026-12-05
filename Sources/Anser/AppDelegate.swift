@@ -398,6 +398,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             actionItem(.watchAndRerun, "Re-run When Files Change", ""),
             actionItem(.watchOutput, "Watch a Command’s Output…", "w", [.command, .control]),
             actionItem(.failedTests, "Failed Tests…", ""),
+            actionItem(.buildErrors, "Build Errors…", ""),
             actionItem(.projectEnvironment, "Load Project Environment", ""),
             actionItem(.killPort, "Kill Process on Port…", ""),
         ]))
@@ -514,6 +515,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         git.addItem(actionItem(.gitBlame, "Blame File…", "l", [.command, .option, .shift]))
         git.addItem(actionItem(.resolveConflicts, "Resolve Conflicts…", ""))
         git.addItem(actionItem(.openPullRequest, "Open Pull Request", ""))
+        git.addItem(actionItem(.newWorktree, "New Tab in New Worktree…", ""))
         git.addItem(.separator())
         git.addItem(actionItem(.gitFetch, "Fetch", ""))
         git.addItem(actionItem(.gitPull, "Pull", ""))
@@ -926,6 +928,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case .whenDone: pane.promptWhenDone()
         case .watchAndRerun: pane.toggleWatch()
         case .failedTests: pane.showFailedTestsMenu(from: pane.testsChip)
+        case .buildErrors: pane.showProblemsMenu(from: pane.problemsChip)
+        case .newWorktree: pane.promptNewWorktree()
         case .projectEnvironment: pane.projectEnvironmentAction()
         case .runbooks: pane.showRunbooksMenu()
         case .newRunbook: pane.newRunbook()

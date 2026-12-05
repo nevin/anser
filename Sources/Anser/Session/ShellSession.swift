@@ -105,6 +105,8 @@ final class ShellSession {
     /// This repo's config could make git run programs, so Anser's own
     /// automatic git checks are switched off here.
     private(set) var gitRisky = false
+    /// The .git folder of the current repository (a linked worktree's own one, too).
+    private(set) var gitDirPath: String?
 
     // ssh: while a remote shell with Anser's hooks is active, the ssh command
     // itself is kept aside and the remote prompt/commands drive the editor.
@@ -524,6 +526,7 @@ final class ShellSession {
             head = t.hasPrefix("ref: refs/heads/") ? String(t.dropFirst(16)) : String(t.prefix(7))
         }
         gitBranch = head
+        gitDirPath = head == nil ? nil : gitDir
         watchGit(head == nil ? nil : gitDir)
         guard head != nil else { gitDirty = false; gitChangeCount = 0; gitRisky = false; delegate?.sessionDidUpdateInfo(self); return }
         gitRisky = GitSafety.isRisky(cwd: dir)

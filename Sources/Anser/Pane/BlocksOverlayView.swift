@@ -438,6 +438,9 @@ final class BlocksOverlayView: NSView {
         if !ok, let (r, c, _) = pane.testReport, c == cmd, !r.failures.isEmpty {
             item("Failed Tests (\(r.failures.count))…", "xmark.octagon") { pane.showFailedTestsMenu(from: pane.testsChip) }
         }
+        if !ok, let (r, c, _) = pane.buildReport, c == cmd, !r.problems.isEmpty {
+            item("Build Errors (\(r.problems.count))…", "exclamationmark.triangle") { pane.showProblemsMenu(from: pane.problemsChip) }
+        }
         sep()
         // Output
         item("Copy Output", "doc.on.doc") {

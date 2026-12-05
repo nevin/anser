@@ -236,6 +236,8 @@ public struct AnserConfig: Codable, Sendable {
     public var tunnels: [SSHTunnel] = []
     /// After a test command fails, list the failed tests (open, re-run one).
     public var testFailureList: Bool = true
+    /// After a build or lint fails, list its errors (open each at its line).
+    public var problemList: Bool = true
     /// Suggest an alias for long commands you keep typing.
     public var suggestAliases: Bool = true
     /// Once a week, move typos and commands that were never found to Recently Deleted.
@@ -336,6 +338,7 @@ public struct AnserConfig: Codable, Sendable {
         projectRuntimes = try c.decodeIfPresent(Bool.self, forKey: .projectRuntimes) ?? d.projectRuntimes
         tunnels = (try? c.decodeIfPresent([SSHTunnel].self, forKey: .tunnels)) ?? []
         testFailureList = try c.decodeIfPresent(Bool.self, forKey: .testFailureList) ?? d.testFailureList
+        problemList = try c.decodeIfPresent(Bool.self, forKey: .problemList) ?? d.problemList
         suggestAliases = try c.decodeIfPresent(Bool.self, forKey: .suggestAliases) ?? d.suggestAliases
         autoCleanHistory = try c.decodeIfPresent(Bool.self, forKey: .autoCleanHistory) ?? d.autoCleanHistory
         aiCompletions = try c.decodeIfPresent(Bool.self, forKey: .aiCompletions) ?? d.aiCompletions
@@ -469,13 +472,13 @@ public enum AnserAction: String, CaseIterable, Sendable {
     case runWorkflow, saveWorkflow, exportMarkdown, copyMarkdown, reportProblem
     case explainError, askClaude
     case notebook, editNotebook, saveToNotebook, exportLastOutput, openWorkflowsFolder
-    case gitHistory, gitStashes, gitFetch, gitPull, gitPush, gitCommit
+    case gitHistory, gitStashes, gitFetch, gitPull, gitPush, gitCommit, newWorktree
     case quickTerminal, broadcastInput, searchOutput, resolveConflicts, openPullRequest
     case importSettings, checkForUpdates, showUsage
     case gitBlame, searchAllTabs, shareTab, deepClean
     case filterOutput, killPort, compareLastRun, viewOutputAsData, manageSecrets, whatsNew, syncHistoryNow
     case managePlugins, shareCommand
-    case watchAndRerun, whenDone, failedTests, projectEnvironment, runbooks, newRunbook, aiTask
+    case watchAndRerun, whenDone, failedTests, buildErrors, projectEnvironment, runbooks, newRunbook, aiTask
     case uploadToServer, downloadFromServer, addTunnel
     case aliases, logViewer, recordTab, openRecording, editHistory
     case watchOutput, runOnServers, forwardRemotePort, library, tour, searchSaved
@@ -572,6 +575,8 @@ public enum AnserAction: String, CaseIterable, Sendable {
         case .watchAndRerun: "Re-run Last Command When Files Change"
         case .whenDone: "When This Command Finishes… (notify, run next)"
         case .failedTests: "Failed Tests (open, re-run one)"
+        case .buildErrors: "Build Errors (open each at its line)"
+        case .newWorktree: "Git: New Tab in New Worktree"
         case .projectEnvironment: "Project Environment (.env, virtualenv, Node)"
         case .runbooks: "Runbooks"
         case .newRunbook: "New Runbook…"
@@ -606,9 +611,9 @@ extension AnserAction {
         case .clearScreen, .deepClean, .findInTerminal, .searchAllTabs, .blockNavigator, .jumpToPreviousPrompt, .jumpToNextPrompt,
              .filterOutput, .compareLastRun, .viewOutputAsData, .logViewer, .recordTab, .openRecording: "Output"
         case .toggleEditor, .expandEditor, .formatCommand, .externalEditor, .increaseFontSize, .decreaseFontSize, .resetFontSize: "Editor"
-        case .rerunLastCommand, .whenDone, .watchAndRerun, .watchOutput, .failedTests, .killPort, .projectEnvironment: "Run"
+        case .rerunLastCommand, .whenDone, .watchAndRerun, .watchOutput, .failedTests, .buildErrors, .killPort, .projectEnvironment: "Run"
         case .jumpToFolder, .openProjectInEditor: "Folders"
-        case .switchBranch, .changedFiles, .gitHistory, .gitStashes, .gitFetch, .gitPull, .gitPush, .gitCommit, .resolveConflicts, .openPullRequest, .gitBlame: "Git"
+        case .switchBranch, .changedFiles, .gitHistory, .gitStashes, .newWorktree, .gitFetch, .gitPull, .gitPush, .gitCommit, .resolveConflicts, .openPullRequest, .gitBlame: "Git"
         case .notebook, .editNotebook, .saveToNotebook, .runWorkflow, .saveWorkflow, .openWorkflowsFolder, .runbooks, .newRunbook, .aliases, .library: "Library"
         case .explainError, .askClaude, .aiTask: "AI"
         case .uploadToServer, .downloadFromServer, .addTunnel, .runOnServers, .forwardRemotePort: "Servers"
@@ -637,6 +642,8 @@ extension AnserAction {
         case .recordTab: "record screencast replay asciinema demo"
         case .openRecording: "replay asciinema"
         case .failedTests: "tests failing rerun pytest jest"
+        case .buildErrors: "compile errors problems lint tsc eslint cargo typescript warnings"
+        case .newWorktree: "worktree branch parallel checkout agent"
         case .projectEnvironment: "env dotenv venv virtualenv nvm node python"
         case .aiTask: "agent automate steps"
         case .explainError: "why failed error help"
