@@ -443,6 +443,7 @@ final class TerminalSurfaceView: NSView, NSTextInputClient {
         }
         if window?.firstResponder !== self { window?.makeFirstResponder(self) }
         guard let surface else { return }
+        pane?.outputMouseDown()
         sendPos(event)
         // ⌘-click a file path (e.g. src/app.swift:42) to open it in your editor.
         if event.modifierFlags.contains(.command), let word = wordUnderMouse(), let pane, pane.openLink(word) { return }
@@ -499,7 +500,11 @@ final class TerminalSurfaceView: NSView, NSTextInputClient {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7, execute: work)
     }
     private var hoverWork: DispatchWorkItem?
-    override func mouseDragged(with event: NSEvent) { sendPos(event) }
+    override func mouseDragged(with event: NSEvent) {
+        // On one page, a drag carries on into the input below.
+        if let pane, pane.dragFromOutput(event) { return }
+        sendPos(event)
+    }
     override func rightMouseDragged(with event: NSEvent) { sendPos(event) }
     override func otherMouseDragged(with event: NSEvent) { sendPos(event) }
     override func mouseEntered(with event: NSEvent) { sendPos(event) }
@@ -630,6 +635,7 @@ final class TerminalSurfaceView: NSView, NSTextInputClient {
     var hasSelection: Bool { surface.map { ghostty_surface_has_selection($0) } ?? false }
 
     @objc func copy(_ sender: Any?) {
+        if let pane, pane.copyJointSelection() { return }
         if let surface, ghostty_surface_has_selection(surface) { Services.shared.tip(in: pane) { $0.mouseCopy() } }
         binding("copy_to_clipboard")
     }

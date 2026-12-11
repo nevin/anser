@@ -1,12 +1,16 @@
 import AppKit
 
-/// ⌘F search over the terminal's scrollback, powered by Ghostty's own search.
+/// ⌘F search over the terminal's scrollback (Ghostty's own search) and the input below it.
+/// Matches in the input come after the output's, as on the page.
 final class FindBar: NSView, NSSearchFieldDelegate {
     private let field = NSSearchField()
     private let count = NSTextField(labelWithString: "")
     private weak var pane: PaneView?
     private var total = -1
     private var selected = -1
+    /// Matches in the input, and which one is current (nil: the current match is in the output).
+    private(set) var inputMatches: [NSRange] = []
+    private(set) var inputIndex: Int?
 
     init(pane: PaneView) {
         self.pane = pane
@@ -18,7 +22,7 @@ final class FindBar: NSView, NSSearchFieldDelegate {
         layer?.borderWidth = 1
         shadow = NSShadow()
 
-        field.placeholderString = "Find in terminal"
+        field.placeholderString = "Find in output and input"
         field.delegate = self
         field.sendsSearchStringImmediately = true
         field.focusRingType = .none
@@ -52,15 +56,35 @@ final class FindBar: NSView, NSSearchFieldDelegate {
     func update(total: Int? = nil, selected: Int? = nil) {
         if let total { self.total = total }
         if let selected { self.selected = selected }
-        if field.stringValue.isEmpty || self.total < 0 { count.stringValue = ""; return }
-        count.stringValue = self.total == 0 ? "none" : "\(max(self.selected, 0) + 1)/\(self.total)"
-        count.textColor = self.total == 0 ? .systemRed : .secondaryLabelColor
+        if field.stringValue.isEmpty || (self.total < 0 && inputMatches.isEmpty) { count.stringValue = ""; return }
+        let all = max(self.total, 0) + inputMatches.count
+        let current = inputIndex.map { max(self.total, 0) + $0 } ?? max(self.selected, 0)
+        count.stringValue = all == 0 ? "none" : "\(current + 1)/\(all)"
+        count.textColor = all == 0 ? .systemRed : .secondaryLabelColor
     }
+
+    /// Total matches in output and input (output's count once Ghostty has reported it).
+    var totalMatches: Int { max(total, 0) + inputMatches.count }
 
     private func search() {
         total = -1
+        inputIndex = nil
         pane?.surfaceView.binding(field.stringValue.isEmpty ? "end_search" : "search:" + field.stringValue)
+        refreshInput()
+    }
+
+    /// Re-finds the matches in the input (the query or the input's text changed).
+    func refreshInput() {
+        inputMatches = pane?.inputMatches(for: field.stringValue) ?? []
+        if let i = inputIndex, i >= inputMatches.count { inputIndex = inputMatches.isEmpty ? nil : inputMatches.count - 1 }
+        showInputMatches(reveal: false)
         update()
+    }
+
+    private func showInputMatches(reveal: Bool) {
+        let current = inputIndex.map { inputMatches[$0] }
+        pane?.highlightInputMatches(inputMatches, current: current)
+        if reveal, let current { pane?.revealInputRange(current) }
     }
 
     func controlTextDidChange(_ obj: Notification) { search() }
@@ -76,7 +100,39 @@ final class FindBar: NSView, NSSearchFieldDelegate {
         }
     }
 
-    @objc private func previous() { pane?.surfaceView.binding("navigate_search:previous") }
-    @objc private func nextMatch() { pane?.surfaceView.binding("navigate_search:next") }
+    /// The output's matches come first, then the input's; past either end it wraps around.
+    @objc func nextMatch() {
+        let outN = max(total, 0), inN = inputMatches.count
+        if let i = inputIndex {
+            if i + 1 < inN { inputIndex = i + 1 }
+            else if outN > 0 { inputIndex = nil; pane?.surfaceView.binding("navigate_search:next") }
+            else { inputIndex = 0 }
+        } else if inN > 0, outN == 0 || selected == outN - 1 {
+            inputIndex = 0
+        } else {
+            pane?.surfaceView.binding("navigate_search:next")
+        }
+        showInputMatches(reveal: true)
+        update()
+    }
+
+    @objc func previous() {
+        let outN = max(total, 0), inN = inputMatches.count
+        if let i = inputIndex {
+            if i > 0 { inputIndex = i - 1 }
+            else if outN > 0 { inputIndex = nil }   // the output's last match is still selected there
+            else { inputIndex = inN - 1 }
+        } else if inN > 0, outN == 0 || selected <= 0 {
+            inputIndex = inN - 1
+        } else {
+            pane?.surfaceView.binding("navigate_search:previous")
+        }
+        showInputMatches(reveal: true)
+        update()
+    }
+
     @objc func closeBar() { pane?.hideFind() }
+
+    /// Test hook: search for `text` as if typed.
+    func searchForTest(_ text: String) { field.stringValue = text; search() }
 }

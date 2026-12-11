@@ -191,6 +191,8 @@ final class CommandEditor: NSTextView {
 
     override func didChangeText() {
         super.didChangeText()
+        pane?.jointSelection = false
+        pane?.findBar?.refreshInput()
         pane?.documentCaretMoved()
         PerfProbe.time("highlight+lint") { highlight() }
         PerfProbe.time("ghost text") { updateGhost() }

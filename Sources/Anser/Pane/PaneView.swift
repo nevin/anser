@@ -204,6 +204,10 @@ final class PaneView: NSView, ShellSessionDelegate {
     private(set) var docRows = 0
     /// One page: top of the cursor's row from the terminal view's bottom, measured on live output.
     var docCursorTop: CGFloat?
+    /// A selection runs across output and input (see PaneView+JointSelection).
+    var jointSelection = false
+    /// The input's selection is being set for a joint selection: don't scroll the page to it.
+    var jointAdjusting = false
     /// The page's output ends on a row of text below the cursor (see `documentOutputEnd`).
     var docEndBelowCursor = false
     /// Scrollback rows above the live screen (from the terminal's scrollbar).
@@ -851,7 +855,8 @@ final class PaneView: NSView, ShellSessionDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
             guard let self else { return }
             self.followCheckScheduled = false
-            if self.followCheckDiffers() { self.needsLayout = true; self.layoutSubtreeIfNeeded() }
+            self.followStatsForTest.checks += 1
+            if self.followCheckDiffers() { self.followStatsForTest.differs += 1; self.needsLayout = true; self.layoutSubtreeIfNeeded() }
         }
     }
 
@@ -913,8 +918,11 @@ final class PaneView: NSView, ShellSessionDelegate {
     }
 
     /// Test diagnostics: follow ticks run, skipped off screen, and relayouts they asked for.
-    var followStatsForTest = (ticks: 0, offScreen: 0, relayouts: 0)
+    var followStatsForTest = (ticks: 0, offScreen: 0, relayouts: 0, checks: 0, differs: 0)
     var followTimerIntervalForTest: Double? { followTimer?.timeInterval }
+    static let pageFollowInterval: TimeInterval = 0.15
+    /// Test diagnostics: the slow steps of each pane close.
+    static var closeTimingsForTest: [String] = []
 
     private func followTick() {
         followStatsForTest.ticks += 1
@@ -935,6 +943,9 @@ final class PaneView: NSView, ShellSessionDelegate {
             return
         }
         guard onScreen else { return }
+        // One page: output can arrive at any time (background jobs, a late prompt) and nothing
+        // else reports it, so keep checking while it shows. The check is one cursor read.
+        if documentMode { if slow { setFollowTimer(true, interval: Self.pageFollowInterval) }; return }
         followStillTicks += 1
         if !slow, followStillTicks >= 16 { setFollowTimer(true, interval: 1) }
     }
@@ -1821,13 +1832,19 @@ final class PaneView: NSView, ShellSessionDelegate {
         guard !closed else { return }
         Diagnostics.shared.log("pane closed")
         closed = true
+        var t0 = Date()
+        var steps: [String] = []
+        func lap(_ name: String) { let d = Date().timeIntervalSince(t0); if d > 0.02 { steps.append(String(format: "%@ %.2fs", name, d)) }; t0 = Date() }
+        defer { if !steps.isEmpty { Self.closeTimingsForTest.append(steps.joined(separator: ", ")); Diagnostics.shared.log("slow close: " + steps.joined(separator: ", ")) } }
         // Quitting keeps the shell (it comes back next launch); closing the pane ends it.
         TabShare.share(for: self)?.stop()
         // A shell another tab has since opened (another window took it over) carries on there.
         let openElsewhere = session.persistent && AppDelegate.shared.allPanes.contains { $0 !== self && !$0.closed && $0.session.id == session.id }
         let keep = session.persistent && (keepShellOnClose || openElsewhere
                                            || (AppDelegate.shared.isTerminating && AppDelegate.shared.keepingShellsOnQuit))
+        lap("share")
         if keep { SessionHost.shared.save(session) } else if session.persistent { SessionHost.shared.end(session.id) }
+        lap("host")
         runningTimer?.invalidate()
         followTimer?.invalidate()
         reconnect?.timer?.invalidate()
@@ -1840,9 +1857,13 @@ final class PaneView: NSView, ShellSessionDelegate {
         filterPanel?.removeFromSuperview()
         filterPanel = nil
         editor.hidePopup()
+        lap("views")
         releaseDirect(keep: keep)
+        lap("direct")
         surfaceView.destroy()
+        lap("terminal")
         session.close(keepShell: keep)
+        lap("session")
         MemoryManager.shared.releaseSoon()
         NotificationCenter.default.removeObserver(self)
     }
@@ -1892,7 +1913,7 @@ extension PaneView {
         if let surface = surfaceView.surface {
             let end = documentOutputEnd(surface)
             cellH = end.cellH
-            if docRows == 0, viewportAtBottom, abs(surfaceView.frame.height - height) < 0.5 {
+            if docRows == 0, viewportAtBottom, abs(surfaceView.frame.height - height) < 1.01 {
                 docCursorTop = height - end.y + cellH
                 docEndBelowCursor = end.belowCursor
             }
@@ -1968,7 +1989,7 @@ extension PaneView {
 
     /// The caret moved or the text changed: on one page, keep the caret in view.
     func documentCaretMoved() {
-        guard documentMode else { return }
+        guard documentMode, !jointAdjusting else { return }
         revealCaretPending = true
         needsLayout = true
     }

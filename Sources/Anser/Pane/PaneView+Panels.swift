@@ -120,6 +120,7 @@ extension PaneView {
     func hideFind() {
         guard let fb = findBar else { return }
         surfaceView.binding("end_search")
+        highlightInputMatches([], current: nil)
         fb.removeFromSuperview()
         findBar = nil
         focus()
@@ -131,6 +132,50 @@ extension PaneView {
     func searchUpdated(total: Int? = nil, selected: Int? = nil) {
         if let total { searchTotal = total }
         findBar?.update(total: total, selected: selected)
+    }
+
+    /// Where `query` occurs in the input (case-insensitive, like the terminal's search).
+    func inputMatches(for query: String) -> [NSRange] {
+        guard !query.isEmpty else { return [] }
+        let ns = editor.string as NSString
+        var found: [NSRange] = []
+        var from = 0
+        while from < ns.length {
+            let r = ns.range(of: query, options: [.caseInsensitive], range: NSRange(location: from, length: ns.length - from))
+            if r.location == NSNotFound { break }
+            found.append(r)
+            from = NSMaxRange(r)
+        }
+        return found
+    }
+
+    /// Marks the input's matches (the current one stronger), without touching its selection.
+    func highlightInputMatches(_ ranges: [NSRange], current: NSRange?) {
+        guard let lm = editor.layoutManager else { return }
+        let full = NSRange(location: 0, length: (editor.string as NSString).length)
+        lm.removeTemporaryAttribute(.backgroundColor, forCharacterRange: full)
+        for r in ranges where NSMaxRange(r) <= full.length {
+            let color = r == current ? NSColor.findHighlightColor : NSColor.findHighlightColor.withAlphaComponent(0.35)
+            lm.addTemporaryAttribute(.backgroundColor, value: color, forCharacterRange: r)
+        }
+    }
+
+    /// Brings a part of the input into view (one page: scrolls the page; otherwise the input).
+    func revealInputRange(_ r: NSRange) {
+        if !documentMode { editor.scrollRangeToVisible(r); return }
+        guard let lm = editor.layoutManager, let tc = editor.textContainer else { return }
+        lm.ensureLayout(for: tc)
+        var rect = lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: r, actualCharacterRange: nil), in: tc)
+        rect.origin.y += editor.textContainerInset.height
+        let inPane = convert(rect, from: editor)
+        let bottom = Self.statusHeight + (stripVisible ? Self.stripHeight : 0) + 8
+        let top = bounds.height - (showsHeader ? Self.headerHeight : 0) - 8
+        if inPane.minY < bottom { docScroll -= bottom - inPane.minY }
+        else if inPane.maxY > top { docScroll += inPane.maxY - top }
+        else { return }
+        docScroll = max(0, docScroll)
+        needsLayout = true
+        layoutSubtreeIfNeeded()
     }
 
     // MARK: Copying

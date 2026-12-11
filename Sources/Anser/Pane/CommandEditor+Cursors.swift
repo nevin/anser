@@ -195,7 +195,18 @@ extension CommandEditor {
         }
         extraSelections = []
         columnDragStart = nil
+        // On one page, a plain click or drag is tracked by the pane, so a drag can go on up into the output.
+        if flags.intersection([.command, .option, .shift, .control]).isEmpty, event.clickCount == 1, let pane, pane.documentMode {
+            pane.trackInputMouse(from: event)
+            return
+        }
         super.mouseDown(with: event)
+    }
+
+    /// ⌘C with a selection running across output and input copies both.
+    @objc override func copy(_ sender: Any?) {
+        if let pane, pane.copyJointSelection() { return }
+        super.copy(sender)
     }
 
     override func mouseDragged(with event: NSEvent) {

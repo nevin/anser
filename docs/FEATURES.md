@@ -105,6 +105,8 @@ Settings → Profiles (or `"profiles"` in `config.json`) applies settings by ssh
 
 ## Finding things
 
+- **⌘F finds in the output and in your command.** Matches in the input come after the output's: the count includes them, ⏎ and ⇧⏎ step from one into the other, and the input's matches are highlighted.
+- **Select across output and input.** With output and input on one page, drag from the output into your command or from your command up into the output; ⌘C copies both as one text.
 - **Right-click any command** in the terminal (the command line or its output) for everything you can do with it, in one menu: run again, edit and run, explain a failure, copy output or command, open the output in a window, view it as a table, compare with the previous run, open it in the log viewer, save it to the Notebook, make it an alias, watch its output, re-run it when files change, find it in the History Editor, share or export it.
 - **Library** (Tools → Library…, ⌥⌘O) keeps everything you've saved in one window: Notebook (workflows included), Runbooks, Aliases, History, Recordings and Watching, with one search across them. The Notebook, Aliases, History and Secrets editors open as tabs of this window. Double-click (or Return) does the main thing (put in editor, run, open, replay); right-click for the rest; **Manage…** opens the full editor for that kind. Empty sections say what they're for.
 - **Command palette** (⇧⌘P) shows each action's area (History, Git, Servers…) and shortcut, puts what you used recently first, and also finds actions by what they're for: “typo” finds Edit History, “port” finds the tunnel and port actions, “record” finds tab recording.

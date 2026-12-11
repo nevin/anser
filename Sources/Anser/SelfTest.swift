@@ -422,6 +422,23 @@ enum SelfTest {
         }
         check("one page: late output moves the input below it by itself", lateGap > -1,
               "input top is \(Int(-lateGap))pt above the cursor row's bottom")
+        // Output long after the prompt (the regular checks have slowed down): the input still
+        // moves at once, on the terminal's own redraw.
+        pane.run("sh -c 'sleep 3.5; printf \"later-1\\nlater-2\\nlater-3\\nlater-4\\n\"' & # anser-selftest")
+        _ = await wait(10) { s.atPrompt && s.blocks.last?.command.contains("later-1") == true }
+        _ = await wait(8) { (pane.surfaceView.viewportText() ?? "").contains("later-4") }
+        await sleep(0.3)
+        var laterGap: CGFloat = -999
+        if let surface = pane.surfaceView.surface {
+            var x = 0.0, y = 0.0, cw = 0.0, ch = 0.0
+            ghostty_surface_ime_point(surface, &x, &y, &cw, &ch)
+            let cursorBottom = pane.surfaceView.frame.minY + pane.surfaceView.frame.height - CGFloat(y)
+            let ed = pane.editor
+            laterGap = cursorBottom + CGFloat(ch) - (pane.convert(ed.bounds, from: ed).maxY - ed.textContainerInset.height)
+            note("later output: timer \(pane.followTimerIntervalForTest.map { "\($0)" } ?? "off") · follow \(pane.followStatsForTest)")
+        }
+        check("one page: output long after the prompt moves the input at once", laterGap > -1,
+              "input top is \(Int(-laterGap))pt above the cursor row's bottom 0.3s after the output")
         // A program that moves the cursor up to redraw lines (brew's downloads): the running
         // command's card stays below everything it drew, not under the cursor.
         pane.run("clear # anser-selftest")
@@ -489,7 +506,7 @@ enum SelfTest {
         note("page after scrolling forward: \(Int(afterWheel)) → \(Int(pane.docScroll)) (max \(Int(pane.docScrollMax)), rows \(pane.docRows), active \(pane.unifiedScrollActive))")
         _ = await wait(2) { top() == liveTop }
         let back = pane.docScroll < 0.5 && pane.docRows == 0 && top() == liveTop && abs(pane.bar.frame.maxY - barTop0) < 1
-        check("one page: scrolling back slides the input down, then into the history, and back",
+        checkOnScreen("one page: scrolling back slides the input down, then into the history, and back",
               slid && inHistory && inputGone && back,
               "slid \(slid) · history \(inHistory) (rows \(pane.docRows)) · input out of view \(inputGone) · back \(back) (scroll \(Int(pane.docScroll)), top \(top()))")
         // Typing while scrolled up brings the caret back into view.
@@ -500,6 +517,185 @@ enum SelfTest {
         await settle()
         check("one page: typing brings the caret back into view", up > 100 && pane.docScroll < 1, "scrolled \(Int(up)) → \(Int(pane.docScroll))")
         pane.editor.setTextForTests("")
+        await settle()
+        await jointSelectionChecks(pane)
+        await splitDocumentChecks(pane)
+    }
+
+    /// How far the input's first text line sits below the end of the output (negative: it covers output).
+    @MainActor
+    static func inputGapBelowOutput(_ pane: PaneView) -> CGFloat {
+        guard let surface = pane.surfaceView.surface else { return -999 }
+        var x = 0.0, y = 0.0, cw = 0.0, ch = 0.0
+        ghostty_surface_ime_point(surface, &x, &y, &cw, &ch)
+        let cursorBottom = pane.surfaceView.frame.minY + pane.surfaceView.frame.height - CGFloat(y)
+        let ed = pane.editor
+        return cursorBottom + CGFloat(ch) - (pane.convert(ed.bounds, from: ed).maxY - ed.textContainerInset.height)
+    }
+
+    /// One page in split panes: each pane keeps its input under its own output, scrolls on its own,
+    /// and the terminal stays inside its pane.
+    @MainActor
+    static func splitDocumentChecks(_ pane: PaneView) async {
+        guard let wc = pane.window?.windowController as? TerminalWindowController else { check("split one page: window", false); return }
+        wc.split(pane, vertical: false)
+        guard let other = wc.focusedPane, other !== pane else { check("split one page: a split opens", false); return }
+        _ = await wait(15) { other.session.atPrompt && other.editorUsable }
+        func settleBoth() async { await sleep(0.4); for p in [pane, other] { p.needsLayout = true; p.layoutSubtreeIfNeeded() } }
+        for p in [pane, other] {
+            p.run("clear # anser-selftest")
+            _ = await wait(10) { p.session.atPrompt && p.session.blocks.last?.command.hasPrefix("clear") == true }
+        }
+        pane.run("echo split-top # anser-selftest")
+        other.run("seq 1 120 # anser-selftest")
+        _ = await wait(10) { pane.session.atPrompt && other.session.atPrompt && other.session.blocks.last?.command.hasPrefix("seq") == true }
+        await settleBoth()
+        let docs = pane.documentMode && other.documentMode
+        let gaps = [inputGapBelowOutput(pane), inputGapBelowOutput(other)]
+        check("split one page: each pane's input sits under its own output", docs && gaps.allSatisfy { $0 > -1 },
+              "one page \(docs) · gaps \(gaps.map { Int($0) })")
+        let inside = [pane, other].allSatisfy { p in
+            let sf = p.surfaceView.frame, bar = p.bar.frame
+            return p.clipsToBounds && bar.minY >= -0.5 && bar.maxY <= p.bounds.height + 0.5 && sf.width <= p.bounds.width + 0.5
+        }
+        check("split one page: the input and terminal stay inside their pane", inside,
+              [pane, other].map { "pane \($0.bounds.size) bar \($0.bar.frame) term \($0.surfaceView.frame)" }.joined(separator: " | "))
+        // Late output in one pane moves only that pane's input.
+        pane.run("sh -c 'sleep 0.6; printf \"split-late-1\\nsplit-late-2\\nsplit-late-3\\n\"' & # anser-selftest")
+        _ = await wait(10) { (pane.surfaceView.viewportText() ?? "").contains("split-late-3") }
+        // Checked every 0.15s while showing, once a second while the window is covered (a locked screen).
+        _ = await wait(1.5) { inputGapBelowOutput(pane) > -1 }
+        let lateGap = inputGapBelowOutput(pane)
+        check("split one page: late output in one pane moves its input", lateGap > -1, "gap \(Int(lateGap)) · rows \(pane.docRows) atBottom \(pane.viewportAtBottom) cached \(pane.docCursorTop.map { Int($0) } ?? -1) term \(pane.surfaceView.frame) follow \(pane.followStatsForTest) timer \(pane.followTimerIntervalForTest ?? -1) doc \(pane.documentMode) scroll \(Int(pane.docScroll)) max \(Int(pane.docScrollMax))")
+        // Scrolling one pane's page leaves the other alone.
+        if let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 120, wheel2: 0, wheel3: 0).flatMap({ NSEvent(cgEvent: $0) }) {
+            other.surfaceView.scrollWheel(with: e)
+        }
+        await settleBoth()
+        let scrolledOne = other.docScroll > 1 && pane.docScroll < 0.5
+        check("split one page: scrolling one pane's page leaves the other's alone", scrolledOne,
+              "scrolled \(Int(other.docScroll)) · other \(Int(pane.docScroll))")
+        other.scrollDocumentRows(-1000)
+        wc.close(other)
+        _ = await wait(5) { wc.focusedPane === pane }
+        await settleBoth()
+        let afterGap = inputGapBelowOutput(pane)
+        check("split one page: after closing the split, the input is still under the output", afterGap > -1, "gap \(Int(afterGap))")
+    }
+
+    /// ⌘F finds in the output and in the input, and steps from one into the other.
+    @MainActor
+    static func findAcrossChecks(_ pane: PaneView) async {
+        let s = pane.session
+        pane.run("clear # anser-selftest")
+        _ = await wait(10) { s.atPrompt && s.blocks.last?.command.hasPrefix("clear") == true }
+        pane.run("printf 'f%s\\n' m-1 m-2 # anser-selftest")
+        _ = await wait(10) { s.atPrompt && (pane.surfaceView.viewportText() ?? "").contains("fm-2") }
+        pane.editor.setCommand("echo fm-a fm-b")
+        pane.showFind()
+        guard let fb = pane.findBar else { check("find across: bar", false); return }
+        fb.searchForTest("fm-")
+        let counted = await wait(4) { pane.searchTotal >= 2 && fb.totalMatches == pane.searchTotal + 2 }
+        check("find: the count covers the output and the input", counted, "output \(pane.searchTotal) · all \(fb.totalMatches)")
+        var reached = false
+        for _ in 0..<(max(pane.searchTotal, 2) + 2) {
+            fb.nextMatch()
+            await sleep(0.25)
+            if fb.inputIndex == 0 { reached = true; break }
+        }
+        let lm = pane.editor.layoutManager!
+        let r0 = fb.inputMatches.first ?? NSRange(location: 0, length: 0)
+        let lit = lm.temporaryAttribute(.backgroundColor, atCharacterIndex: r0.location, effectiveRange: nil) != nil
+        fb.nextMatch(); await sleep(0.1)
+        let second = fb.inputIndex == 1
+        fb.nextMatch(); await sleep(0.25)
+        let backToOutput = fb.inputIndex == nil
+        check("find: ⏎ steps through the output into the input, highlights it, and wraps back",
+              reached && lit && second && backToOutput, "reached \(reached) lit \(lit) second \(second) back \(backToOutput)")
+        pane.hideFind()
+        let cleared = lm.temporaryAttribute(.backgroundColor, atCharacterIndex: r0.location, effectiveRange: nil) == nil
+        check("find: closing it clears the input's highlights", cleared)
+        pane.editor.setTextForTests("")
+    }
+
+    /// A mouse selection across output and input, both ways; ⌘C's text has both parts.
+    @MainActor
+    static func jointSelectionChecks(_ pane: PaneView) async {
+        let s = pane.session
+        func settle() async { await sleep(0.3); pane.needsLayout = true; pane.layoutSubtreeIfNeeded() }
+        guard let window = pane.window else { check("joint selection: window", false); return }
+        pane.run("clear # anser-selftest")
+        _ = await wait(10) { s.atPrompt && s.blocks.last?.command.hasPrefix("clear") == true }
+        pane.run("printf 'joint-out-1\\njoint-out-2\\n' # anser-selftest")
+        _ = await wait(10) { s.atPrompt && (pane.surfaceView.viewportText() ?? "").contains("joint-out-2") }
+        pane.window?.makeFirstResponder(pane.editor)
+        pane.editor.setCommand("echo joint-in-A\necho joint-in-B")
+        await settle(); await settle()
+        func mouse(_ type: NSEvent.EventType, _ p: NSPoint) -> NSEvent? {
+            NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)
+        }
+        let sv = pane.surfaceView
+        let rows = Int(ghostty_surface_size(sv.surface!).rows)
+        let cellH = sv.bounds.height / CGFloat(max(1, rows))
+        func rowPoint(_ text: String) -> NSPoint? {
+            guard let r = (0..<rows).last(where: { sv.rowText($0)?.contains(text) == true }) else { return nil }
+            return sv.convert(NSPoint(x: BlocksOverlayView.paddingX() + 1, y: sv.bounds.height - (CGFloat(r) + 0.5) * cellH), to: nil)
+        }
+        let ed = pane.editor, lm = ed.layoutManager!
+        lm.ensureLayout(for: ed.textContainer!)
+        func inputPoint(line: Int, x: CGFloat) -> NSPoint {
+            let ns = ed.string as NSString
+            var start = 0
+            for _ in 0..<line { start = NSMaxRange(ns.lineRange(for: NSRange(location: start, length: 0))) }
+            var r = lm.lineFragmentUsedRect(forGlyphAt: lm.glyphIndexForCharacter(at: start), effectiveRange: nil)
+            r.origin.y += ed.textContainerInset.height
+            return ed.convert(NSPoint(x: x < 0 ? r.maxX - 1 : r.minX + x, y: r.midY), to: nil)
+        }
+        // Output → input: from the first output line to the end of the input's first line.
+        var downText = "no row"
+        if let from = rowPoint("joint-out-1"), let d = mouse(.leftMouseDown, from) {
+            let to = inputPoint(line: 0, x: -1)
+            sv.mouseDown(with: d)
+            if let m = mouse(.leftMouseDragged, NSPoint(x: from.x, y: (from.y + to.y) / 2)) { sv.mouseDragged(with: m) }
+            if let m = mouse(.leftMouseDragged, to) { sv.mouseDragged(with: m) }
+            if let u = mouse(.leftMouseUp, to) { sv.mouseUp(with: u) }
+            downText = pane.jointSelectionText() ?? "nil"
+        }
+        let downOK = downText.contains("joint-out-1") && downText.contains("joint-out-2") && downText.hasSuffix("\necho joint-in-A")
+            && !downText.contains("joint-in-B")
+        check("one page: a drag from the output into the input selects both, and copies both", downOK, "\"\(downText)\"")
+        // Input → output: from inside the input's second line up to the last output line.
+        var upText = "no row"
+        if let to = rowPoint("joint-out-2") {
+            let from = inputPoint(line: 1, x: 12)
+            if let m = mouse(.leftMouseDragged, to) { window.postEvent(m, atStart: false) }
+            if let u = mouse(.leftMouseUp, to) { window.postEvent(u, atStart: false) }
+            if let d = mouse(.leftMouseDown, from) { ed.mouseDown(with: d) }
+            upText = pane.jointSelectionText() ?? "nil"
+        }
+        let upOK = upText.hasPrefix("joint-out-2\necho joint-in-A\n")
+        let upClean = !upText.contains("joint-out-1") && upText.contains("echo joint-in-A\n") && !upText.contains("joint-in-B")
+        check("one page: a drag from the input up into the output selects both, and copies both", upOK && upClean, "\"\(upText)\"")
+        // A drag inside the input alone selects just like before; a click puts the caret.
+        do {
+            let from = inputPoint(line: 0, x: 0), to = inputPoint(line: 0, x: -1)
+            if let m = mouse(.leftMouseDragged, to) { window.postEvent(m, atStart: false) }
+            if let u = mouse(.leftMouseUp, to) { window.postEvent(u, atStart: false) }
+            if let d = mouse(.leftMouseDown, from) { ed.mouseDown(with: d) }
+            let sel = (ed.string as NSString).substring(with: ed.selectedRange())
+            if let u = mouse(.leftMouseUp, to) { window.postEvent(u, atStart: false) }
+            if let d = mouse(.leftMouseDown, to) { ed.mouseDown(with: d) }
+            let caret = ed.selectedRange()
+            check("one page: a drag inside the input selects as before, a click places the caret",
+                  sel == "echo joint-in-A" && caret.length == 0 && caret.location == 15 && pane.jointSelectionText() == nil,
+                  "\"\(sel)\" · caret \(caret)")
+        }
+        // Typing ends it.
+        ed.insertText("x", replacementRange: ed.selectedRange())
+        await findAcrossChecks(pane)
+        check("one page: typing ends a joint selection", pane.jointSelectionText() == nil)
+        ed.setTextForTests("")
         await settle()
     }
 
@@ -635,7 +831,7 @@ enum SelfTest {
         p.run("read -t 3 x; echo anser-selftest-read")
         let shownWhileRunning = await wait(3) { p.session.running != nil && !p.surfaceView.cursorHidden }
         let hiddenAfter = await wait(8) { p.session.atPrompt && p.surfaceView.cursorHidden }
-        check("the terminal's cursor is hidden at a prompt and shown for a running program", hiddenAtPrompt && shownWhileRunning && hiddenAfter,
+        checkOnScreen("the terminal's cursor is hidden at a prompt and shown for a running program", hiddenAtPrompt && shownWhileRunning && hiddenAfter,
               "prompt \(hiddenAtPrompt) running \(shownWhileRunning) after \(hiddenAfter)")
         // Anser's line-init hook runs after the theme's (which shows the cursor).
         p.run("zstyle -a zle-line-init widgets w; print -r -- \"order=${(j:,:)${(@)${(@on)w}#<->:}}\" # anser-selftest")
@@ -789,7 +985,7 @@ enum SelfTest {
         }
         await sleep(0.3)
         let after = sv.contentView.bounds.origin.y
-        check("a long input scrolls", content > shown + 50 && atEnd > 0 && after < atEnd - 1,
+        checkOnScreen("a long input scrolls", content > shown + 50 && atEnd > 0 && after < atEnd - 1,
               "content \(Int(content)) shown \(Int(shown)) at end \(Int(atEnd)) after wheel \(Int(after)) · wheel went to \(target)")
         // Output and input scroll as one document, input at the end.
         do {
@@ -817,7 +1013,7 @@ enum SelfTest {
             for _ in 0..<120 { if let e = wheel(-300) { sv.scrollWheel(with: e) }; await sleep(0.01) }
             await sleep(0.4)
             let backLive = top() == liveTop, backEnd = sv.atEnd
-            check("output and input scroll as one: the input first, then the terminal's history, and back",
+            checkOnScreen("output and input scroll as one: the input first, then the terminal's history, and back",
                   inputFirst && reachedTop && historyMoved && backLive && backEnd,
                   "input moved first \(inputFirst) · input at top \(reachedTop) · history moved \(historyMoved) (top row \(top())) · live again \(backLive) · input at end \(backEnd)")
         }
@@ -975,6 +1171,19 @@ enum SelfTest {
         // Memory: the highest seen since the previous check (memory.txt next to the results).
         memoryLog.append(String(format: "%5.0f MB peak · %5.0f MB now   %@", Double(memorySampler.takePeak()) / 1_048_576,
                                 Double(MemoryUse.footprint().current) / 1_048_576, name))
+    }
+    /// Whether windows can be seen and made key: not with the screen locked, asleep or the window covered.
+    static var screenUsable: Bool {
+        let d = CGSessionCopyCurrentDictionary() as? [String: Any]
+        if (d?["CGSSessionScreenIsLocked"] as? Bool) == true { return false }
+        if CGDisplayIsAsleep(CGMainDisplayID()) != 0 { return false }
+        return NSApp.windows.contains { $0.isVisible && $0.occlusionState.contains(.visible) }
+    }
+    /// A check that needs the window on screen (key, drawing): with the screen locked it is
+    /// reported as skipped, not failed, so a run's FAILs are real.
+    static func checkOnScreen(_ name: String, _ ok: Bool, _ detail: String = "") {
+        if !ok, !screenUsable { lines.append("SKIP  \(name)  — needs the screen unlocked and the window in view\(detail.isEmpty ? "" : " (\(detail))")"); return }
+        check(name, ok, detail)
     }
     /// A measurement line (not a pass or fail).
     static func note(_ text: String) { lines.append("INFO  " + text) }
@@ -1751,6 +1960,7 @@ enum SelfTest {
         for p in busy { wc.close(p) }
         let secs = Date().timeIntervalSince(started)
         check("closing six tabs that flood their titles doesn't freeze", busy.count == 6 && secs < 5, String(format: "%d tabs in %.2fs", busy.count, secs))
+        note("close steps: " + PaneView.closeTimingsForTest.suffix(6).joined(separator: " | "))
         // And their shells really end (one left printing would keep the helper busy for good).
         let ids = Set(busy.map(\.session.id))
         var left: Set<String> = []
@@ -2483,7 +2693,7 @@ enum SelfTest {
                 check("tab switcher finds tabs in other windows", switcher.itemTitles == ["Cross Window Fixture"])
                 switcher.acceptSelectedForTest()
                 ok = await wait(3) { NSApp.keyWindow === newWC.window }
-                check("cross-window tab switch brings the target window forward", ok, NSApp.keyWindow?.title ?? "no key window")
+                checkOnScreen("cross-window tab switch brings the target window forward", ok, NSApp.keyWindow?.title ?? "no key window")
             } else {
                 check("tab switcher opens for cross-window search", false)
             }
@@ -2497,7 +2707,10 @@ enum SelfTest {
         wc.renameTab(0, to: nil)
 
         // ---- UI round 3 ----
-        // Command blocks drawn over the terminal.
+        // Command blocks drawn over the terminal (a slow one on screen for its ✓).
+        pane.run("sleep 1.2 # anser-selftest")
+        _ = await wait(8) { pane.session.atPrompt && pane.session.blocks.last?.command.hasPrefix("sleep 1.2") == true && pane.session.blocks.last?.duration != nil }
+        await sleep(0.3)
         pane.blocksOverlay.refresh()
         let blocks = pane.blocksOverlay.blocks
         check("command blocks drawn beside output", blocks.count >= 3 && blocks.contains { ($0.info?.exitCode ?? 0) != 0 },
@@ -3828,7 +4041,7 @@ enum SelfTest {
             return (pane.surfaceView.viewportText() ?? "").contains("anser-scrollback-42")
                 && pane.followTop == nil && pane.surfaceView.frame.minY >= pane.barTopForTest - 0.5
         }
-        check("scrollback after shell clear stays above the input bar", ok,
+        checkOnScreen("scrollback after shell clear stays above the input bar", ok,
               "vis=\(pane.window?.occlusionState.contains(.visible) ?? false) key=\(pane.window?.isKeyWindow ?? false) wins=\(NSApp.windows.filter(\.isVisible).map { $0.title.isEmpty ? String(describing: Swift.type(of: $0)) : $0.title }.joined(separator: "|")) atBottom=\(pane.viewportAtBottom) seen=\((pane.surfaceView.viewportText() ?? "").contains("anser-scrollback-42")) top=\(String(describing: pane.followTop)) surf=\(pane.surfaceView.frame.minY) bar=\(pane.barTopForTest)")
         pane.surfaceView.binding("scroll_to_bottom")
         ok = await wait(3) {
@@ -3882,7 +4095,7 @@ enum SelfTest {
         ok = await wait(3) { !pane.viewportAtBottom }
         for _ in 0..<3 { pane.editor.doCommand(by: #selector(NSResponder.moveDownAndModifySelection(_:))) }
         let backDown = await wait(3) { pane.viewportAtBottom }
-        check("Shift+↑/↓ at the prompt scrolls the terminal by lines", ok && backDown, "up=\(ok) down=\(backDown) · popup \(popupOpen) · top row \(topBefore) → \(topAfter) · key \(pane.window?.isKeyWindow ?? false) visible \(pane.window?.occlusionState.contains(.visible) ?? false)")
+        checkOnScreen("Shift+↑/↓ at the prompt scrolls the terminal by lines", ok && backDown, "up=\(ok) down=\(backDown) · popup \(popupOpen) · top row \(topBefore) → \(topAfter) · key \(pane.window?.isKeyWindow ?? false) visible \(pane.window?.occlusionState.contains(.visible) ?? false)")
         // A long command recalled from history, with the screen full: the terminal gets
         // shorter so the input never covers the last rows of output.
         pane.run("seq 1 120 # anser-selftest")
@@ -4107,7 +4320,7 @@ enum SelfTest {
                     wc.window?.makeKeyAndOrderFront(nil)
                     wc.openWorkspace(workspace.name, from: workspaceURL)
                     ok = await wait(3) { NSApp.keyWindow === opened.window }
-                    check("opening a live workspace focuses it without creating a duplicate",
+                    checkOnScreen("opening a live workspace focuses it without creating a duplicate",
                           ok && AppDelegate.shared.tabWindows.count == count)
                     let recent = try TerminalWindowController.Workspace.load(from: workspaceURL).first
                     check("opening a workspace records it as recent", recent?.lastOpened != nil)
